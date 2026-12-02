@@ -192,7 +192,7 @@ final class RootController: UINavigationController {
 
 // MARK: - 对话分栏
 
-/// 半边对话：上面标题，下面按时间顺序堆消息；最新一条完整显示，旧的压成一行
+/// 半边对话：上面标题，下面按“最新在上、旧的在下”排；最新一条完整显示，旧消息压成一行
 final class TurnPaneView: UIView {
     let titleLabel = makeLabel("", size: 12, color: .ykMuted, weight: .medium)
     private let scroll = UIScrollView()
@@ -241,14 +241,14 @@ final class TurnPaneView: UIView {
             setNeedsLayout()
             return
         }
-        for (index, turn) in turns.enumerated() {
+        for (index, turn) in turns.reversed().enumerated() {
             if index > 0 {
                 let line = UIView()
                 line.backgroundColor = UIColor(white: 1, alpha: 0.12)
                 line.heightAnchor.constraint(equalToConstant: 1).isActive = true
                 content.addArrangedSubview(line)
             }
-            if index == turns.count - 1 {
+            if index == 0 {
                 content.addArrangedSubview(fullBlock(turn, who: who, spokenLang: spokenLang,
                                                      showOriginal: showOriginal, scale: scale, textColor: textColor))
             } else {
@@ -257,19 +257,6 @@ final class TurnPaneView: UIView {
             }
         }
         setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard scroll.bounds.height > 1 else { return }
-        content.layoutIfNeeded()
-        let maxOffset = max(0, scroll.contentSize.height - scroll.bounds.height)
-        if let latest = content.arrangedSubviews.last, latest.bounds.height > scroll.bounds.height - 4 {
-            // 最新一条自己就比可视区高：从它的开头显示，别把开头裁掉
-            scroll.setContentOffset(CGPoint(x: 0, y: latest.frame.minY), animated: false)
-        } else {
-            scroll.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
-        }
     }
 
     // MARK: 内容
