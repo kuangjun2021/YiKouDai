@@ -60,7 +60,7 @@ private func makeLink(_ title: String) -> UIButton {
 }
 
 private func makeRow(_ title: String, _ control: UIView) -> UIView {
-    private let label = makeLabel(title, size: 16, color: .ykFg)
+    let label = makeLabel(title, size: 16, color: .ykFg)
     let stack = UIStackView(arrangedSubviews: [label, control])
     stack.axis = .horizontal
     stack.alignment = .center
@@ -259,7 +259,7 @@ final class MainController: UIViewController {
         card.layer.borderWidth = 1.5
         card.layer.borderColor = UIColor.ykAccent.cgColor
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.setContentHuggingPriority(1, for: .vertical)
+        card.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
         card.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
         divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
@@ -674,12 +674,12 @@ final class MicController: UIViewController {
         stack.addArrangedSubview(currentLabel)
         stack.addArrangedSubview(makeLabel("可用的麦克风", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
-        let refresh = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
-        refresh.addTarget(self, action: #selector(refresh), for: .touchUpInside)
-        stack.addArrangedSubview(refresh)
-        let test = makeButton("试音 5 秒", size: 17, weight: .medium, radius: 14, height: 48)
-        test.addTarget(self, action: #selector(startTest), for: .touchUpInside)
-        stack.addArrangedSubview(test)
+        let refreshButton = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
+        refreshButton.addTarget(self, action: #selector(refresh), for: .touchUpInside)
+        stack.addArrangedSubview(refreshButton)
+        let testButton = makeButton("试音 5 秒", size: 17, weight: .medium, radius: 14, height: 48)
+        testButton.addTarget(self, action: #selector(startTest), for: .touchUpInside)
+        stack.addArrangedSubview(testButton)
         stack.addArrangedSubview(levelLabel)
         refresh()
     }
