@@ -152,8 +152,17 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         SoundBoard.shared.startKeepingAlive()
         Capture.setupSession()
         let hot = Capture.shared.arm()
+        if !hot {
+            // 麦克风没起来：回到未开启，别让界面假装已开启，也避免在半坏状态下闪退
+            isDormant = true
+            SoundBoard.shared.stopKeepingAlive()
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            log("开启失败：麦克风没起来，先回到未开启；请到诊断页看日志")
+            onStateChange?(state)
+            return
+        }
         publishNowPlaying()
-        log(hot ? "已恢复，麦克风保持待命，可以按耳机键了" : "已恢复，但麦克风待命没开起来")
+        log("已恢复，麦克风保持待命，可以按耳机键了")
         onStateChange?(state)
     }
 

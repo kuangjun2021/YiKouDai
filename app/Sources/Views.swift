@@ -1019,6 +1019,7 @@ final class DisplayController: UIViewController {
 
 final class MicController: UIViewController {
     private let currentLabel = makeLabel("", size: 15, color: .ykFg)
+    private let actualLabel = makeLabel("", size: 13, color: .ykMuted)
     private let listStack = UIStackView()
     private let outputStack = UIStackView()
     private let warningLabel = makeLabel("", size: 13, color: .ykAmber)
@@ -1039,6 +1040,7 @@ final class MicController: UIViewController {
         let stack = makeForm(in: view)
         stack.addArrangedSubview(makeLabel("录入和播放分开选，点一下马上生效。", size: 14, color: .ykMuted))
         stack.addArrangedSubview(currentLabel)
+        stack.addArrangedSubview(actualLabel)
         stack.addArrangedSubview(makeLabel("用哪个麦录入", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
         let refreshButton = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
@@ -1067,8 +1069,17 @@ final class MicController: UIViewController {
     }
 
     @objc private func refresh() {
-        currentLabel.text = "现在用的录入：" + Capture.inputDescription()
         picked = Capture.pickedInput()
+        let pickedName = picked?.portName ?? "没找到"
+        let actualName = Capture.inputDescription()
+        currentLabel.text = "App 选用：" + pickedName
+        actualLabel.text = "系统当前：" + actualName
+        if let picked = picked, !actualName.contains(picked.portName) {
+            actualLabel.textColor = .ykAmber
+            actualLabel.text = "系统当前：" + actualName + "（和选用不一致，点一下上面的选用项重试）"
+        } else {
+            actualLabel.textColor = .ykMuted
+        }
 
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let options = Capture.inputOptions()
@@ -1452,8 +1463,14 @@ final class DiagnosticsController: UIViewController {
         var lines: [String] = []
         let crash = CrashLog.read()
         if !crash.isEmpty {
-            lines.append("上次闪退（最近一段）：")
-            lines.append(String(crash.suffix(1500)))
+            // 每次闪退以 "===== 时间 =====" 开头；取最后一段，先看开头（异常名/原因/顶部调用栈）
+            let blocks = crash.components(separatedBy: "===== ")
+            let latest = blocks.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? crash
+            lines.append("上次闪退（开头，关键在这里）：")
+            lines.append(String(latest.prefix(2600)))
+            if latest.count > 2600 {
+                lines.append("…（后面还有 \(latest.count - 2600) 字）")
+            }
             lines.append("")
         }
         lines.append(contentsOf: [

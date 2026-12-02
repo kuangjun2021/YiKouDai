@@ -1,0 +1,27 @@
+[2026-12-02 21:45:44.043] ===== yikoudai probe start pid=10738 uid=501 euid=501 =====
+[2026-12-02 21:45:44.061] HID client page=0x01 usage=0x06 setMatching=1520585392
+[2026-12-02 21:45:44.067] HID client page=0x0c usage=0x01 setMatching=1518374384
+[2026-12-02 21:45:44.068] probe ready; trigger: touch /var/jb/var/mobile/yikoudai-record-now
+[2026-12-02 21:45:49.464] event type=0
+[2026-12-02 21:54:35.184] trigger file found
+[2026-12-02 21:54:35.204] probe start pid=10738 uid=501 recordPermission=1735552628
+[2026-12-02 21:54:36.152] route in=(
+    "<AVAudioSessionPortDescription: 0x65aa28d60, type = MicrophoneBuiltIn; name = iPhone \U9ea6\U514b\U98ce; UID = Built-In Microphone; selectedDataSource = \U4e0b>"
+) out=(
+    "<AVAudioSessionPortDescription: 0x65aa279c0, type = BluetoothA2DPOutput; name = i2; UID = 41:42:FF:A4:56:F6-tacl; selectedDataSource = (null)>"
+)
+[2026-12-02 21:54:36.647] recordForDuration=1 isRecording=1
+[2026-12-02 21:54:36.659] meter tick=1 avg=-60.8 peak=-58.7 t=0.03
+[2026-12-02 21:54:37.178] meter tick=2 avg=-58.9 peak=-50.6 t=0.56
+[2026-12-02 21:54:37.694] meter tick=3 avg=-50.1 peak=-41.1 t=1.07
+[2026-12-02 21:54:38.177] meter tick=4 avg=-48.9 peak=-41.1 t=1.56
+[2026-12-02 21:54:38.690] meter tick=5 avg=-120.0 peak=-120.0 t=2.00
+[2026-12-02 21:54:39.178] meter tick=6 avg=-120.0 peak=-120.0 t=2.00
+[2026-12-02 21:54:39.694] meter tick=7 avg=-120.0 peak=-120.0 t=2.00
+[2026-12-02 21:54:40.182] meter tick=8 avg=-120.0 peak=-120.0 t=2.00
+[2026-12-02 21:54:40.653] meter tick=9 avg=-160.0 peak=-160.0 t=0.00
+[2026-12-02 21:54:41.175] meter tick=10 avg=-160.0 peak=-160.0 t=0.00
+[2026-12-02 21:54:41.653] meter tick=11 avg=-160.0 peak=-160.0 t=0.00
+[2026-12-02 21:54:42.176] meter tick=12 avg=-160.0 peak=-160.0 t=0.00
+[2026-12-02 21:54:42.609] probe done size=61684 duration=0.00
+[2026-12-02 21:54:42.653] probe session deactivated

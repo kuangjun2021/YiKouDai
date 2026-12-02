@@ -4,7 +4,7 @@ import AVFoundation
 final class Capture {
     static let shared = Capture()
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "yikoudai.capture")
     private var running = false
     /// “开启”状态：麦克风引擎保持点着，后台按键才不用新开录音（iOS 不允许后台新开）
@@ -29,10 +29,11 @@ final class Capture {
     static func setupSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // 允许 HFP 只是为了“蓝牙耳机麦克风”能出现在列表里；自动挑麦时蓝牙排在最后，
-            // 不主动选它，耳机就留在 A2DP，播放/暂停键才不会被通话模式吃掉。
+            // 只留 A2DP：蓝牙耳机/音箱只负责放音，不能再被选成麦克风。
+            // 这样耳机一直留在媒体模式，播放/暂停键不会被 HFP 通话模式吃掉；
+            // 录入只用 iPhone 麦或 Lightning 麦（LARK）。
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.allowBluetoothA2DP, .allowBluetooth, .defaultToSpeaker])
+                                    options: [.allowBluetoothA2DP, .defaultToSpeaker])
         } catch {
             try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         }
@@ -108,7 +109,7 @@ final class Capture {
     @discardableResult
     func arm() -> Bool {
         hot = true
-        if running { return true }
+        if running && engine.isRunning { return true }
         do {
             try beginEngine()
             return true
@@ -147,7 +148,15 @@ final class Capture {
     }
 
     private func beginEngine() throws {
+        // 旧引擎和 tap 全部拆掉，再用一个全新的 AVAudioEngine；
+        // 复用旧引擎 + 路由在 i2/iPhone 麦之间切换，很容易触发 AVAudioEngine 断言把 App 打崩
+        stopEngine()
+        engine = AVAudioEngine()
         let input = engine.inputNode
+        guard AVAudioSession.sharedInstance().isInputAvailable else {
+            throw NSError(domain: "yikoudai", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "麦克风不可用：\(Self.inputDescription())"])
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw NSError(domain: "yikoudai", code: 1,
@@ -155,7 +164,6 @@ final class Capture {
         }
         inRate = Double(format.sampleRate)
         inChannels = format.channelCount
-        input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
             self?.handle(buffer)
         }
@@ -165,13 +173,13 @@ final class Capture {
         } catch {
             input.removeTap(onBus: 0)
             engine.stop()
+            running = false
             throw error
         }
         running = true
     }
 
     private func stopEngine() {
-        guard running else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
