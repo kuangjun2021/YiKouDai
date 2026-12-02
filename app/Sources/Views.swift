@@ -190,6 +190,144 @@ final class RootController: UINavigationController {
     }
 }
 
+// MARK: - 对话分栏
+
+/// 半边对话：上面标题，下面按时间顺序堆消息；最新一条完整显示，旧的压成一行
+final class TurnPaneView: UIView {
+    let titleLabel = makeLabel("", size: 12, color: .ykMuted, weight: .medium)
+    private let scroll = UIScrollView()
+    private let content = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        clipsToBounds = true
+        layer.cornerRadius = 18
+        layer.borderWidth = 1.5
+        scroll.isScrollEnabled = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        content.axis = .vertical
+        content.spacing = 10
+        content.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
+        addSubview(scroll)
+        scroll.addSubview(content)
+        NSLayoutConstraint.activate([
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            scroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    func update(turns: [Engine.Turn], who: Engine.Who, spokenLang: String,
+                showOriginal: Bool, scale: CGFloat, textColor: UIColor, placeholder: String) {
+        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if turns.isEmpty {
+            content.addArrangedSubview(makeLabel(placeholder, size: 14, color: .ykMuted))
+            setNeedsLayout()
+            return
+        }
+        for (index, turn) in turns.enumerated() {
+            if index > 0 {
+                let line = UIView()
+                line.backgroundColor = UIColor(white: 1, alpha: 0.12)
+                line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                content.addArrangedSubview(line)
+            }
+            if index == turns.count - 1 {
+                content.addArrangedSubview(fullBlock(turn, who: who, spokenLang: spokenLang,
+                                                     showOriginal: showOriginal, scale: scale, textColor: textColor))
+            } else {
+                content.addArrangedSubview(compactLine(turn, who: who, spokenLang: spokenLang,
+                                                       scale: scale, textColor: textColor))
+            }
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard scroll.bounds.height > 1 else { return }
+        content.layoutIfNeeded()
+        let maxOffset = max(0, scroll.contentSize.height - scroll.bounds.height)
+        if let latest = content.arrangedSubviews.last, latest.bounds.height > scroll.bounds.height - 4 {
+            // 最新一条自己就比可视区高：从它的开头显示，别把开头裁掉
+            scroll.setContentOffset(CGPoint(x: 0, y: latest.frame.minY), animated: false)
+        } else {
+            scroll.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
+        }
+    }
+
+    // MARK: 内容
+
+    private func fullBlock(_ turn: Engine.Turn, who: Engine.Who, spokenLang: String,
+                           showOriginal: Bool, scale: CGFloat, textColor: UIColor) -> UIView {
+        let text = texts(turn, who: who, spokenLang: spokenLang)
+        let tag = makeLabel(text.tag, size: 12, color: .ykMuted)
+        let main = makeLabel(text.main, size: 26 * scale, color: textColor, weight: .semibold)
+        let sub = makeLabel(text.sub, size: 15 * scale, color: textColor.withAlphaComponent(0.9))
+        let original = makeLabel(text.original, size: 13 * scale, color: .ykMuted, lines: 2)
+
+        let stack = UIStackView(arrangedSubviews: [tag, main])
+        stack.axis = .vertical
+        stack.spacing = 4
+        if !text.sub.isEmpty { stack.addArrangedSubview(sub) }
+        if showOriginal && !text.original.isEmpty { stack.addArrangedSubview(original) }
+        return stack
+    }
+
+    private func compactLine(_ turn: Engine.Turn, who: Engine.Who, spokenLang: String,
+                             scale: CGFloat, textColor: UIColor) -> UILabel {
+        let text = texts(turn, who: who, spokenLang: spokenLang)
+        let line = NSMutableAttributedString(string: text.tag + "  ", attributes: [
+            .font: UIFont.systemFont(ofSize: 11),
+            .foregroundColor: UIColor.ykMuted,
+        ])
+        line.append(NSAttributedString(string: text.main, attributes: [
+            .font: UIFont.systemFont(ofSize: 15 * scale),
+            .foregroundColor: textColor,
+        ]))
+        let label = UILabel()
+        label.attributedText = line
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        return label
+    }
+
+    private func texts(_ turn: Engine.Turn, who: Engine.Who,
+                       spokenLang: String) -> (tag: String, main: String, sub: String, original: String) {
+        let isMine = who == .me
+        if turn.text.isEmpty {
+            return (isMine ? "我 · 正在听" : "对方 · 正在听",
+                    isMine ? "正在听我说…" : "正在听对方说…", "", "")
+        }
+        let language = turn.source.isEmpty ? (isMine ? "zh" : "") : turn.source
+        let tag = (isMine ? "我 · " : "对方 · ") + (language.isEmpty ? "…" : Engine.langName(language))
+        if isMine {
+            let main = turn.translations[spokenLang] ?? turn.translations["ms"] ?? turn.translations["en"] ?? "翻译中…"
+            let other = spokenLang == "en" ? "ms" : "en"
+            let sub = turn.translations[other] ?? ""
+            return (tag, main, sub, "我：" + turn.text)
+        }
+        let main = turn.translations["zh"] ?? "翻译中…"
+        return (tag, main, "", "原文：" + turn.text)
+    }
+}
+
 // MARK: - 主页
 
 /// 状态行 + 工具行 + 拉满的大卡片 + 两个按钮。没有标题行，顶部直接拉满
@@ -201,12 +339,8 @@ final class MainController: UIViewController {
     private let meterFill = UIView()
     private var meterWidth: NSLayoutConstraint?
     private let powerButton = UIButton(type: .system)
-    private let card = UIView()
-    private let tagLabel = makeLabel("", size: 13, color: .ykMuted)
-    private let mainLabel = makeLabel("", size: 28, color: .ykFg, weight: .semibold)
-    private let subLabel = makeLabel("", size: 17, color: .ykFg)
-    private let divider = UIView()
-    private let originalLabel = makeLabel("", size: 15, color: .ykMuted)
+    private let mePane = TurnPaneView(frame: .zero)
+    private let themPane = TurnPaneView(frame: .zero)
     private let displayBar = UIStackView()
     private var colorDots: [UIButton] = []
     private let flipButton = UIButton(type: .system)
@@ -271,11 +405,11 @@ final class MainController: UIViewController {
         width.isActive = true
         meterWidth = width
 
-        // 工具行固定在卡片外面：字号字色。翻转按钮挪到底部“操作说明 / 对话记录”那一行
+        // 工具行只留字号字色，右对齐
         let toolsGap = UIView()
         toolsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 30)
-        // 文字两边留出余量，别贴着胶囊边；高度收矮，卡片就能再高一点
+        // 文字两边留出余量，别贴着胶囊边；高度收矮，对话区就能高一点
         fontButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
         flipButton.setTitle("翻转", for: .normal)
@@ -286,49 +420,47 @@ final class MainController: UIViewController {
         flipButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         flipButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
-        let tools = UIStackView(arrangedSubviews: [makeLabel("当前这句", size: 13, color: .ykMuted), toolsGap, fontButton])
+        let tools = UIStackView(arrangedSubviews: [toolsGap, fontButton])
         tools.axis = .horizontal
         tools.alignment = .center
         tools.spacing = 10
 
         buildDisplayBar()
 
-        // 大卡片：拉满屏幕，只有内容，不放按钮
-        card.backgroundColor = .ykMine
-        card.layer.cornerRadius = 20
-        card.layer.borderWidth = 1.5
-        card.layer.borderColor = UIColor.ykAccent.cgColor
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
-        card.heightAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
-        divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
-        divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        // 上下两个对话区：上半是我说的（可翻转），下半是对方说的（不翻）
+        mePane.titleLabel.text = "我 → 对面"
+        mePane.titleLabel.textColor = .ykAccent
+        mePane.backgroundColor = .ykMine
+        mePane.layer.borderColor = UIColor.ykAccent.withAlphaComponent(0.7).cgColor
+        themPane.titleLabel.text = "对方 → 我"
+        themPane.titleLabel.textColor = .ykAmber
+        themPane.backgroundColor = .ykTheirs
+        themPane.layer.borderColor = UIColor.ykAmber.withAlphaComponent(0.7).cgColor
+        for pane in [mePane, themPane] {
+            pane.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+            pane.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+        }
+
+        // 重播/停止共用一行，放在两块下面
         let replayButton = makeButton("▶ 重播", size: 14, weight: .medium, radius: 11, height: 32)
         replayButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         replayButton.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
         let stopButton = makeButton("■ 停止", size: 14, weight: .medium, radius: 11, height: 32)
         stopButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         stopButton.addTarget(self, action: #selector(stopTapped), for: .touchUpInside)
+        let actionsGapLeft = UIView()
+        let actionsGapRight = UIView()
+        actionsGapLeft.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        actionsGapRight.setContentHuggingPriority(.defaultLow, for: .horizontal)
         actionsRow.axis = .horizontal
         actionsRow.alignment = .center
-        actionsRow.spacing = 8
+        actionsRow.spacing = 10
+        actionsRow.addArrangedSubview(actionsGapLeft)
         actionsRow.addArrangedSubview(replayButton)
         actionsRow.addArrangedSubview(stopButton)
-        let actionsGap = UIView()
-        actionsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        actionsRow.addArrangedSubview(actionsGap)
-        let cardStack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel, divider, originalLabel, actionsRow])
-        cardStack.axis = .vertical
-        cardStack.spacing = 10
-        cardStack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(cardStack)
-        NSLayoutConstraint.activate([
-            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -18),
-            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-        ])
-        card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cardTapped)))
+        actionsRow.addArrangedSubview(actionsGapRight)
+        // 两边留白一样宽，两个按钮就居中；必须等它们都进了 actionsRow 再激活
+        actionsGapLeft.widthAnchor.constraint(equalTo: actionsGapRight.widthAnchor).isActive = true
 
         meButton.setTitle("我说", for: .normal)
         themButton.setTitle("对方说", for: .normal)
@@ -369,7 +501,9 @@ final class MainController: UIViewController {
         alertLabel.lineBreakMode = .byTruncatingTail
         alertLabel.isHidden = true
 
-        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, bottomRow, alertLabel])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, mePane, themPane, actionsRow, buttons, bottomRow, alertLabel])
+        // 两块对话区一样高；等它们都进 stack 有共同父视图后再激活
+        mePane.heightAnchor.constraint(equalTo: themPane.heightAnchor).isActive = true
         stack.axis = .vertical
         stack.spacing = 6
         stack.setCustomSpacing(0, after: topRow)
@@ -445,7 +579,7 @@ final class MainController: UIViewController {
             meButton.setTitleColor(.ykFg, for: .normal)
             themButton.backgroundColor = .ykCard
             themButton.setTitleColor(.ykFg, for: .normal)
-            renderCard()
+            renderPanes()
             renderLog()
             return
         }
@@ -467,67 +601,27 @@ final class MainController: UIViewController {
         meButton.setTitleColor(listeningMe ? .ykBg : .ykFg, for: .normal)
         themButton.backgroundColor = listeningThem ? .ykAmber : .ykCard
         themButton.setTitleColor(listeningThem ? .ykBg : .ykFg, for: .normal)
-        renderCard()
+        renderPanes()
         renderLog()
     }
 
-    /// 卡片上写什么：我说完显示给对方看的译文；对方说完显示中文
-    private func renderCard() {
+    /// 两块对话区各画各的：上半我说的话（可翻转），下半对方说的话
+    private func renderPanes() {
         let model = Settings.shared.model
         let textColor = UIColor.ykHex(model.cardTextColor)
         let scale = CGFloat(model.cardFontScale)
-        mainLabel.font = .systemFont(ofSize: 28 * scale, weight: .semibold)
-        subLabel.font = .systemFont(ofSize: 17 * scale)
-        originalLabel.font = .systemFont(ofSize: 15 * scale)
-        mainLabel.textColor = textColor
-        subLabel.textColor = textColor.withAlphaComponent(0.9)
+        let spoken = Engine.shared.spokenLanguage()
+        mePane.update(turns: Engine.shared.turns.filter { $0.who == .me },
+                      who: .me, spokenLang: spoken, showOriginal: !flipped,
+                      scale: scale, textColor: textColor,
+                      placeholder: "按下面的“我说”开始")
+        themPane.update(turns: Engine.shared.turns.filter { $0.who == .them },
+                        who: .them, spokenLang: spoken, showOriginal: true,
+                        scale: scale, textColor: textColor,
+                        placeholder: "按下面的“对方说”开始")
         for dot in colorDots {
             dot.layer.borderColor = UIColor.ykTextColors[dot.tag] == model.cardTextColor ? UIColor.ykFg.cgColor : UIColor.clear.cgColor
         }
-
-        var tag = "当前这句"
-        var main = "按下面的“我说”开始"
-        var sub = ""
-        var original = ""
-        var mine = true
-        if let turn = lastTurn() {
-            let source = Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
-            mine = turn.who == .me
-            tag = (mine ? "我 · " : "对方 · ") + source
-            if turn.text.isEmpty {
-                main = mine ? "正在听我说…" : "正在听对方说…"
-            } else if mine {
-                let target = Engine.shared.spokenLanguage()
-                main = turn.translations[target] ?? turn.translations["ms"] ?? turn.translations["en"] ?? "翻译中…"
-                let other = target == "en" ? "ms" : "en"
-                if let text = turn.translations[other] { sub = text }
-                original = "我：" + turn.text
-            } else {
-                main = turn.translations["zh"] ?? "翻译中…"
-                original = "原文：" + turn.text
-            }
-        }
-        switch Engine.shared.state {
-        case .transcribing where lastTurn()?.text.isEmpty ?? false:
-            main = "识别中…"
-        case .translating where lastTurn()?.translations.isEmpty ?? false:
-            main = "翻译中…"
-        default:
-            break
-        }
-        tagLabel.text = tag
-        mainLabel.text = main
-        subLabel.text = sub
-        subLabel.isHidden = sub.isEmpty
-        originalLabel.text = original
-        originalLabel.isHidden = original.isEmpty
-        divider.isHidden = original.isEmpty
-        card.backgroundColor = mine ? .ykMine : .ykTheirs
-        card.layer.borderColor = (mine ? UIColor.ykAccent : UIColor.ykAmber).withAlphaComponent(0.7).cgColor
-    }
-
-    private func lastTurn() -> Engine.Turn? {
-        Engine.shared.turns.last
     }
 
     private func renderLog() {
@@ -550,11 +644,6 @@ final class MainController: UIViewController {
     }
 
     // MARK: 操作
-
-    /// 点卡片 = 再读一遍
-    @objc private func cardTapped() {
-        Engine.shared.replayLast()
-    }
 
     /// 按下就开始听；按住超过 0.4 秒松手就结束（按住说话），轻点则一直听，再点一下结束
     @objc private func buttonDown(_ sender: UIButton) {
@@ -602,25 +691,25 @@ final class MainController: UIViewController {
         let value = Settings.shared.model.cardFontScale + delta
         Settings.shared.model.cardFontScale = max(0.7, min(2.2, value))
         Settings.shared.save()
-        renderCard()
+        renderPanes()
     }
 
     @objc private func pickColor(_ sender: UIButton) {
         guard UIColor.ykTextColors.indices.contains(sender.tag) else { return }
         Settings.shared.model.cardTextColor = UIColor.ykTextColors[sender.tag]
         Settings.shared.save()
-        renderCard()
+        renderPanes()
     }
 
-    /// 把卡片转半圈，手机放桌上或递过去，对方看到的是正的字。按钮固定在卡片外面，不跟着转
+    /// 只把上半区（我说的翻译）转半圈给对方看；下半区永远正着给我看。按钮本身不转
     @objc private func flipCard() {
         flipped.toggle()
         UIView.animate(withDuration: 0.3) {
-            self.card.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
+            self.mePane.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
         }
-        // 对方只看字，操作按钮跟着藏起来
-        actionsRow.isHidden = flipped
         flipButton.setTitle(flipped ? "翻回来" : "翻转", for: .normal)
+        // 翻过去时隐藏中文原文（那是给我看的），翻回来再显示
+        renderPanes()
     }
 
     @objc private func openHelp() {
@@ -682,8 +771,10 @@ final class HelpController: UIViewController {
         """))
 
         stack.addArrangedSubview(section("屏幕上的按钮", """
-        · ▶ 重播：再放一遍刚才的译文；■ 停止：停止朗读。
-        · 点卡片也能重播；“翻转”把字转给对方看。
+        · 上半区是我说的话（翻给对方看），下半区是对方说的话（给我看）。
+        · 每半区最新的完整显示，上一条压成一行；装不下时从旧的开始裁。
+        · ▶ 重播：再放一遍最近一句译文；■ 停止：停止朗读。
+        · “翻转”：只把上半区转 180° 给对面看，下半区不动。
         · 右上角“退出”：关掉后台保活省电，耳机键回到系统音乐；要用时点“开启”。
         """))
 
