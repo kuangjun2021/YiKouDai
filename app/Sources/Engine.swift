@@ -180,12 +180,15 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                 return .success
             }
         }
-        // 耳机或遥控器上的播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 辅助键
+        // 单耳机键的手势（老爹定的）：
+        //   双击耳机 = 耳机发“下一曲” = 我说（再双击结束）
+        //   三击耳机 = 耳机发“上一曲” = 对方说（说完双击结束）
+        //   单击/播放暂停也走“我说”，备用
         bind(center.togglePlayPauseCommand, .me, "播放/暂停")
         bind(center.playCommand, .me, "播放")
         bind(center.pauseCommand, .me, "暂停")
-        bind(center.nextTrackCommand, .them, "下一曲")
-        bind(center.previousTrackCommand, .aux, "上一曲")
+        bind(center.nextTrackCommand, .me, "下一曲")
+        bind(center.previousTrackCommand, .them, "上一曲")
     }
 
     /// 让系统把这个 App 当成“正在放音乐的 App”，锁屏后耳机的媒体键才会送到这里

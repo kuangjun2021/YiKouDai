@@ -672,10 +672,11 @@ final class HelpController: UIViewController {
         """))
 
         stack.addArrangedSubview(section("耳机 / 遥控器", """
-        · 播放/暂停 = 我说；下一曲 = 对方说。
-        · 再按同一个键 = 结束这一句。
-        · 上一曲 = 重播上一句；连按两下 = 取消。
+        · 双击耳机 = 我说；再双击 = 结束这一句。
+        · 三击耳机 = 对方说；说完双击 = 结束。
+        · 单击耳机（播放/暂停）= 我说，备用。
         · 朗读中按任意键 = 停止朗读。
+        · 戒指/多键遥控到货后，每个键各管一侧，不再靠双击/三击。
         """))
 
         stack.addArrangedSubview(section("提示音", """
@@ -880,7 +881,7 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeNavRow("连接", "后端地址和 Key") { [weak self] in
             self?.navigationController?.pushViewController(ConnectionController(firstRun: false), animated: true)
         })
-        stack.addArrangedSubview(makeNavRow("朗读", "对方听哪种、语速、试听") { [weak self] in
+        stack.addArrangedSubview(makeNavRow("朗读", "播报语言（马来语/英语）、语速、音色、试听") { [weak self] in
             self?.navigationController?.pushViewController(SpeechController(), animated: true)
         })
         stack.addArrangedSubview(makeNavRow("诊断", "日志和设备信息") { [weak self] in
@@ -1265,7 +1266,7 @@ final class ConnectionController: UIViewController, UITextFieldDelegate {
 // MARK: - 朗读
 
 final class SpeechController: UIViewController {
-    private let languageControl = UISegmentedControl(items: ["自动", "马来语", "英语"])
+    private let languageControl = UISegmentedControl(items: ["马来语", "英语", "自动"])
     private let rateControl = UISegmentedControl(items: ["慢", "正常", "快"])
     private let autoFollowSwitch = UISwitch()
     private let termsSwitch = UISwitch()
@@ -1283,7 +1284,7 @@ final class SpeechController: UIViewController {
         title = "朗读"
         view.backgroundColor = .ykBg
         let model = Settings.shared.model
-        languageControl.selectedSegmentIndex = max(0, ["auto", "ms", "en"].firstIndex(of: model.theirLanguage) ?? 0)
+        languageControl.selectedSegmentIndex = max(0, ["ms", "en", "auto"].firstIndex(of: model.theirLanguage) ?? 2)
         rateControl.selectedSegmentIndex = max(0, ["slow", "normal", "fast"].firstIndex(of: model.speechRate) ?? 1)
         autoFollowSwitch.isOn = model.autoFollow
         termsSwitch.isOn = model.termsEnabled
@@ -1293,8 +1294,9 @@ final class SpeechController: UIViewController {
         termsSwitch.addTarget(self, action: #selector(changed), for: .valueChanged)
 
         let stack = makeForm(in: view)
-        stack.addArrangedSubview(makeLabel("对方听哪种。“自动”是跟着对方上一句说的语言走。", size: 14, color: .ykMuted))
-        stack.addArrangedSubview(makeRow("对方听", languageControl))
+        stack.addArrangedSubview(makeLabel("我说中文，播报成哪种语言？", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeRow("我说中文，播报成", languageControl))
+        stack.addArrangedSubview(makeLabel("马来语 / 英语：固定播这种；自动：跟着对方上一句，对方还没说过时用马来语。对方说外语时固定翻成中文播报。", size: 13, color: .ykMuted))
         stack.addArrangedSubview(makeRow("语速", rateControl))
         stack.addArrangedSubview(makeRow("我说完自动接着听对方", autoFollowSwitch))
         stack.addArrangedSubview(makeRow("翻译时套用术语库", termsSwitch))
@@ -1324,7 +1326,7 @@ final class SpeechController: UIViewController {
 
     @objc private func changed() {
         var model = Settings.shared.model
-        model.theirLanguage = ["auto", "ms", "en"][max(0, languageControl.selectedSegmentIndex)]
+        model.theirLanguage = ["ms", "en", "auto"][max(0, languageControl.selectedSegmentIndex)]
         model.speechRate = ["slow", "normal", "fast"][max(0, rateControl.selectedSegmentIndex)]
         model.autoFollow = autoFollowSwitch.isOn
         model.termsEnabled = termsSwitch.isOn
@@ -1461,18 +1463,6 @@ final class DiagnosticsController: UIViewController {
     private func refresh() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         var lines: [String] = []
-        let crash = CrashLog.read()
-        if !crash.isEmpty {
-            // 每次闪退以 "===== 时间 =====" 开头；取最后一段，先看开头（异常名/原因/顶部调用栈）
-            let blocks = crash.components(separatedBy: "===== ")
-            let latest = blocks.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? crash
-            lines.append("上次闪退（开头，关键在这里）：")
-            lines.append(String(latest.prefix(2600)))
-            if latest.count > 2600 {
-                lines.append("…（后面还有 \(latest.count - 2600) 字）")
-            }
-            lines.append("")
-        }
         lines.append(contentsOf: [
             "状态：\(Engine.shared.state.rawValue)",
             "后端：\(Settings.shared.baseUrl)",
@@ -1482,6 +1472,19 @@ final class DiagnosticsController: UIViewController {
             "日志：",
         ])
         lines.append(contentsOf: Engine.shared.logs)
+
+        // 闪退记录放最后，别挡着本次操作日志；取最后一段的开头（异常名/原因/顶部调用栈）
+        let crash = CrashLog.read()
+        if !crash.isEmpty {
+            let blocks = crash.components(separatedBy: "===== ")
+            let latest = blocks.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? crash
+            lines.append("")
+            lines.append("上次闪退（开头，关键在这里）：")
+            lines.append(String(latest.prefix(2600)))
+            if latest.count > 2600 {
+                lines.append("…（后面还有 \(latest.count - 2600) 字）")
+            }
+        }
         text.text = lines.joined(separator: "\n")
     }
 
