@@ -17,11 +17,7 @@ enum CrashLog {
     static func install() {
         _ = signalMessage
         signalFD = open(fileURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
-        NSSetUncaughtExceptionHandler { exception in
-            let text = "异常：\(exception.name.rawValue)\n原因：\(exception.reason ?? "-")\n调用栈：\n"
-                + exception.callStackSymbols.joined(separator: "\n")
-            write(text)
-        }
+        NSSetUncaughtExceptionHandler(ykExceptionHandler)
         for sig in [SIGABRT, SIGILL, SIGSEGV, SIGFPE, SIGBUS, SIGTRAP] {
             signal(sig, ykCrashSignalHandler)
         }
@@ -62,4 +58,11 @@ enum CrashLog {
 /// 信号处理必须是 C 函数，不能带捕获
 private func ykCrashSignalHandler(_ sig: Int32) {
     CrashLog.handleSignal(sig)
+}
+
+/// 异常处理同样必须是 C 函数
+private func ykExceptionHandler(_ exception: NSException) {
+    let text = "异常：\(exception.name.rawValue)\n原因：\(exception.reason ?? "-")\n调用栈：\n"
+        + exception.callStackSymbols.joined(separator: "\n")
+    CrashLog.write(text)
 }
