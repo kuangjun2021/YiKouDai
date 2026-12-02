@@ -72,6 +72,19 @@ private func makePillLink(_ title: String) -> UIButton {
     return button
 }
 
+/// 主页最底下的小胶囊：操作说明 / 对话记录
+private func makeSmallPill(_ title: String) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(.ykFg, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+    button.backgroundColor = .ykCard
+    button.layer.cornerRadius = 9
+    button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+    button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+    return button
+}
+
 private func makeRow(_ title: String, _ control: UIView) -> UIView {
     let label = makeLabel(title, size: 16, color: .ykFg)
     let stack = UIStackView(arrangedSubviews: [label, control])
@@ -199,7 +212,7 @@ final class MainController: UIViewController {
     private let flipButton = UIButton(type: .system)
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
-    private let alertLabel = makeLabel("", size: 12, color: .ykAmber, lines: 1)
+    private let alertLabel = makeLabel("", size: 12, color: .ykAmber, lines: 2)
     private let actionsRow = UIStackView()
     private var pressStart: [ObjectIdentifier: TimeInterval] = [:]
     /// 这一下是不是“从待命开始听”的那一下。第一下松手不能当成结束，后面再点一下才算
@@ -261,7 +274,9 @@ final class MainController: UIViewController {
         // 工具行固定在卡片外面：字号字色。翻转按钮挪到底部“操作说明 / 对话记录”那一行
         let toolsGap = UIView()
         toolsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 36)
+        let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 30)
+        // 文字两边留出余量，别贴着胶囊边；高度收矮，卡片就能再高一点
+        fontButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
         flipButton.setTitle("翻转", for: .normal)
         flipButton.setTitleColor(.ykBg, for: .normal)
@@ -318,7 +333,7 @@ final class MainController: UIViewController {
         meButton.setTitle("我说", for: .normal)
         themButton.setTitle("对方说", for: .normal)
         for button in [meButton, themButton] {
-            button.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
+            button.titleLabel?.font = .systemFont(ofSize: 20, weight: .bold)
             button.layer.cornerRadius = 16
             button.heightAnchor.constraint(equalToConstant: 58).isActive = true
             button.addTarget(self, action: #selector(buttonDown(_:)), for: .touchDown)
@@ -329,27 +344,32 @@ final class MainController: UIViewController {
         buttons.distribution = .fillEqually
         buttons.spacing = 12
 
-        // 底部这一行：操作说明 / 翻转 / 最近一条出错提示 / 对话记录
-        let helpButton = UIButton(type: .system)
-        helpButton.setTitle("操作说明", for: .normal)
-        helpButton.setTitleColor(.ykAccent, for: .normal)
-        helpButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        helpButton.contentHorizontalAlignment = .left
-        helpButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        // 底部一行：操作说明（左）、翻转（正中）、对话记录（右），三个都是带底色的胶囊
+        let helpButton = makeSmallPill("操作说明")
         helpButton.addTarget(self, action: #selector(openHelp), for: .touchUpInside)
-        alertLabel.textAlignment = .right
-        alertLabel.lineBreakMode = .byTruncatingHead
-        let foldGap = UIView()
-        foldGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let historySmall = makeLink("对话记录")
-        historySmall.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        let historySmall = makeSmallPill("对话记录")
         historySmall.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
-        let foldRow = UIStackView(arrangedSubviews: [helpButton, flipButton, foldGap, alertLabel, historySmall])
-        foldRow.axis = .horizontal
-        foldRow.alignment = .center
-        foldRow.spacing = 8
+        let bottomRow = UIView()
+        bottomRow.translatesAutoresizingMaskIntoConstraints = false
+        bottomRow.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        for item in [helpButton, flipButton, historySmall] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            bottomRow.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            helpButton.leadingAnchor.constraint(equalTo: bottomRow.leadingAnchor),
+            helpButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
+            historySmall.trailingAnchor.constraint(equalTo: bottomRow.trailingAnchor),
+            historySmall.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
+            // 翻转固定在整行正中，不管两边文字多长
+            flipButton.centerXAnchor.constraint(equalTo: bottomRow.centerXAnchor),
+            flipButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
+        ])
+        alertLabel.textAlignment = .center
+        alertLabel.lineBreakMode = .byTruncatingTail
+        alertLabel.isHidden = true
 
-        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, foldRow])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, bottomRow, alertLabel])
         stack.axis = .vertical
         stack.spacing = 6
         stack.setCustomSpacing(0, after: topRow)
@@ -512,11 +532,13 @@ final class MainController: UIViewController {
 
     private func renderLog() {
         let last = Engine.shared.logs.last ?? ""
-        // 出问题时在主页上直接亮出来；完整日志在 设置 → 诊断
+        // 出问题时在主页底部亮一行；完整日志在 设置 → 诊断
         if last.contains("失败") || last.contains("超时") || last.contains("没要回来") {
             alertLabel.text = last
+            alertLabel.isHidden = false
         } else {
             alertLabel.text = ""
+            alertLabel.isHidden = true
         }
     }
 
