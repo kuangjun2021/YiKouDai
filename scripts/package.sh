@@ -47,9 +47,13 @@ cat > "$PKG/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 # 装完让桌面出现图标
 JB=/var/jb
+APP="$JB/Applications/YiKouDai.app"
+# 云端构建机产出的文件主人可能是普通账号，系统会拒绝，统一改成 root
+chown -R 0:0 "$APP" 2>/dev/null || true
+chmod 0755 "$APP/YiKouDai" 2>/dev/null || true
 UICACHE="$JB/usr/bin/uicache"
 [ -x "$UICACHE" ] || UICACHE=uicache
-"$UICACHE" -p "$JB/Applications/YiKouDai.app" || true
+"$UICACHE" -p "$APP" || true
 exit 0
 EOF
 
@@ -66,7 +70,8 @@ chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
 
 NAME="$OUT/${APP_ID}_${VERSION}_iphoneos-arm64.deb"
 rm -f "$OUT"/*.deb
-dpkg-deb -b "$PKG" "$NAME" >/dev/null
+# --root-owner-group：包里文件的主人一律写成 root，不沿用构建机的账号
+dpkg-deb --root-owner-group -b "$PKG" "$NAME" >/dev/null
 echo "包：$NAME"
 echo "大小：$(stat -f%z "$NAME") 字节"
 shasum -a 256 "$NAME"
