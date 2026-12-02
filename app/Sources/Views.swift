@@ -55,7 +55,7 @@ private func makeLink(_ title: String) -> UIButton {
     button.setTitle(title, for: .normal)
     button.setTitleColor(.ykAccent, for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
-    button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    button.heightAnchor.constraint(equalToConstant: 36).isActive = true
     return button
 }
 
@@ -185,7 +185,6 @@ final class MainController: UIViewController {
     private let displayBar = UIStackView()
     private var colorDots: [UIButton] = []
     private let flipButton = UIButton(type: .system)
-    private let previousButton = UIButton(type: .system)
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
     private let foldButton = UIButton(type: .system)
@@ -220,7 +219,7 @@ final class MainController: UIViewController {
         powerButton.setTitle("退出", for: .normal)
         powerButton.setTitleColor(.ykAccent, for: .normal)
         powerButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
-        powerButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        powerButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
         powerButton.addTarget(self, action: #selector(togglePower), for: .touchUpInside)
         let topRow = UIStackView(arrangedSubviews: [stateRow, linkGap, historyLink, settingsLink, powerButton])
         topRow.axis = .horizontal
@@ -248,11 +247,12 @@ final class MainController: UIViewController {
         toolsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 36)
         fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
-        flipButton.setTitle("翻转给对方看", for: .normal)
+        flipButton.setTitle("翻转", for: .normal)
         flipButton.setTitleColor(.ykBg, for: .normal)
         flipButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         flipButton.backgroundColor = .ykAccent
         flipButton.layer.cornerRadius = 12
+        flipButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         flipButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
         flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
         let tools = UIStackView(arrangedSubviews: [makeLabel("当前这句", size: 13, color: .ykMuted), toolsGap, fontButton, flipButton])
@@ -288,14 +288,6 @@ final class MainController: UIViewController {
         ])
         card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cardTapped)))
 
-        previousButton.setTitle("对话记录", for: .normal)
-        previousButton.setTitleColor(.ykMuted, for: .normal)
-        previousButton.titleLabel?.font = .systemFont(ofSize: 15)
-        previousButton.titleLabel?.numberOfLines = 2
-        previousButton.contentHorizontalAlignment = .left
-        previousButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-        previousButton.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
-
         meButton.setTitle("我说", for: .normal)
         themButton.setTitle("对方说", for: .normal)
         for button in [meButton, themButton] {
@@ -319,7 +311,10 @@ final class MainController: UIViewController {
         alertLabel.lineBreakMode = .byTruncatingHead
         let foldGap = UIView()
         foldGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let foldRow = UIStackView(arrangedSubviews: [foldButton, foldGap, alertLabel])
+        let historySmall = makeLink("对话记录")
+        historySmall.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        historySmall.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        let foldRow = UIStackView(arrangedSubviews: [foldButton, foldGap, alertLabel, historySmall])
         foldRow.axis = .horizontal
         foldRow.alignment = .center
         foldRow.spacing = 8
@@ -332,9 +327,10 @@ final class MainController: UIViewController {
         foldContainer.addArrangedSubview(hintLabel)
         foldContainer.addArrangedSubview(logLine)
 
-        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, previousButton, buttons, foldRow, foldContainer])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, foldRow, foldContainer])
         stack.axis = .vertical
-        stack.spacing = 10
+        stack.spacing = 8
+        stack.setCustomSpacing(2, after: topRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -499,18 +495,6 @@ final class MainController: UIViewController {
         } else {
             alertLabel.text = ""
         }
-        let turns = Engine.shared.turns
-        if turns.count >= 2 {
-            previousButton.setTitle("上一句 · " + summary(turns[turns.count - 2]), for: .normal)
-        } else {
-            previousButton.setTitle(turns.isEmpty ? "对话记录" : "查看全部对话", for: .normal)
-        }
-    }
-
-    private func summary(_ turn: Engine.Turn) -> String {
-        let who = turn.who == .me ? "我" : "对方"
-        let text = turn.translations["zh"] ?? turn.text
-        return who + "：" + String(text.prefix(16))
     }
 
     private func showLevel(_ level: Float) {
@@ -562,7 +546,7 @@ final class MainController: UIViewController {
         UIView.animate(withDuration: 0.3) {
             self.card.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
         }
-        flipButton.setTitle(flipped ? "翻回来" : "翻转给对方看", for: .normal)
+        flipButton.setTitle(flipped ? "翻回来" : "翻转", for: .normal)
     }
 
     @objc private func toggleFold() {

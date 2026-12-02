@@ -351,12 +351,15 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 向后端要声音。没要回来就再要一次；还不行，我说的话改读英语，让对方至少听得见
     private func requestSpeech(text: String, lang: String, terms: Bool, turn: Turn, attempt: Int) {
-        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: terms) { [weak self, weak turn] result in
+        // 马来语在远端容易卡住，只等 20 秒，卡了就改读英语；中文英语给 45 秒
+        let wait: TimeInterval = lang == "ms" ? 20 : 45
+        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: terms, timeout: wait) { [weak self, weak turn] result in
             DispatchQueue.main.async {
                 guard let self = self, let turn = turn, self.state == .speaking, self.current === turn else { return }
                 switch result {
                 case .failure(let error):
-                    if attempt == 1 {
+                    // 马来语卡住就别再等第二次，直接改读英语
+                    if attempt == 1 && lang != "ms" {
                         self.log("\(Self.langName(lang))朗读没要回来（\(error.localizedDescription)），再试一次")
                         self.requestSpeech(text: text, lang: lang, terms: terms, turn: turn, attempt: 2)
                         return
@@ -509,7 +512,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
         if isDormant { done("已停止（省电）。先点主页右上角『恢复』") ; return }
         let started = Date()
-        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: false, timeout: 30) { [weak self] result in
+        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: false, timeout: lang == "ms" ? 20 : 30) { [weak self] result in
             DispatchQueue.main.async {
                 let waited = String(format: "%.1f", Date().timeIntervalSince(started))
                 switch result {
