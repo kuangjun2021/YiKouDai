@@ -215,7 +215,8 @@ final class AsrSession {
     }
 
     private func close() {
-        task?.close(with: .normalClosure, reason: nil) { _ in }
+        // 关掉连接。之后接收那边会收到一个“已取消”的错，因为 finished 已经是 true，不会再往外报
+        task?.cancel(with: .normalClosure, reason: nil)
         task = nil
     }
 

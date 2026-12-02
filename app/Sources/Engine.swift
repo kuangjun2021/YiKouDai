@@ -70,7 +70,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
             if self.state != .idle {
-                self.abort(tone: false)
+                self.abort(tone: nil)
                 self.log("被打断了（来电之类），回到待命")
             }
         }

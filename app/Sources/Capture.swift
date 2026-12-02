@@ -38,24 +38,28 @@ final class Capture {
     @discardableResult
     static func preferWiredInput() -> Bool {
         let session = AVAudioSession.sharedInstance()
-        guard let inputs = session.availableInputs,
-              let wired = inputs.first(where: { $0.portType == .usb || $0.portType == .headsetMic }) else {
-            return false
+        guard let inputs = session.availableInputs else { return false }
+        for input in inputs {
+            let type = input.portType
+            let wired = (type == AVAudioSession.Port.usb) || (type == AVAudioSession.Port.headsetMic)
+            if !wired { continue }
+            do {
+                try session.setPreferredInput(input)
+                return true
+            } catch {
+                return false
+            }
         }
-        do {
-            try session.setPreferredInput(wired)
-            return true
-        } catch {
-            return false
-        }
+        return false
     }
 
     /// 现在用的是哪个输入、有几个声道，给设置页看
     static func inputDescription() -> String {
         let inputs = AVAudioSession.sharedInstance().currentRoute.inputs
         guard let input = inputs.first else { return "没有输入设备" }
-        let names = input.channels.map { $0.channelName }.joined(separator: " | ")
-        return "\(input.portName)，\(input.channels.count) 个声道" + (names.isEmpty ? "" : "：\(names)")
+        let channels = input.channels ?? []
+        let names = channels.map { $0.channelName }.joined(separator: " | ")
+        return "\(input.portName)，\(channels.count) 个声道" + (names.isEmpty ? "" : "：\(names)")
     }
 
     static func availableInputNames() -> [String] {
