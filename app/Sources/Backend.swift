@@ -318,6 +318,25 @@ final class Backend {
         }
     }
 
+    /// 读后端日志的尾部（只读，任何有效 Key 都能读）
+    func logsTail(name: String, lines: Int = 200, done: @escaping (Result<String, Error>) -> Void) {
+        let escaped = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+        let path = "/v1/logs/tail?name=" + escaped + "&lines=" + String(lines)
+        send(authorizedRequest(path, method: "GET", body: nil, timeout: 20)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let text = obj["text"] as? String else {
+                    done(.failure(BackendError.server("日志返回的格式不对")))
+                    return
+                }
+                done(.success(text))
+            }
+        }
+    }
+
     /// 设置页的“保存并测试”：能通就返回服务器回的内容
     func health(done: @escaping (Result<String, Error>) -> Void) {
         send(authorizedRequest("/v1/health", method: "GET", body: nil, timeout: 10)) { result in

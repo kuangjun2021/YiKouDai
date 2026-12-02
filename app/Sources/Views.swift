@@ -979,14 +979,29 @@ final class DiagnosticsController: UIViewController {
         text.layer.cornerRadius = 12
         text.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         text.translatesAutoresizingMaskIntoConstraints = false
-        let copy = makeButton("复制", size: 15, weight: .medium, radius: 12, height: 44)
+        let copy = makeButton("复制", size: 15, weight: .medium, radius: 12, height: 42)
         copy.addTarget(self, action: #selector(copyAll), for: .touchUpInside)
-        let clear = makeButton("清空日志", size: 15, weight: .medium, radius: 12, height: 44)
+        let clear = makeButton("清空日志", size: 15, weight: .medium, radius: 12, height: 42)
         clear.addTarget(self, action: #selector(clearLogs), for: .touchUpInside)
-        let buttons = UIStackView(arrangedSubviews: [copy, clear])
-        buttons.axis = .horizontal
-        buttons.distribution = .fillEqually
-        buttons.spacing = 10
+        let local = makeButton("本地信息", size: 15, weight: .medium, radius: 12, height: 42)
+        local.addTarget(self, action: #selector(showLocal), for: .touchUpInside)
+        let row1 = UIStackView(arrangedSubviews: [copy, clear, local])
+        row1.axis = .horizontal
+        row1.distribution = .fillEqually
+        row1.spacing = 10
+        let ttsLog = makeButton("看 TTS 日志", size: 15, weight: .medium, radius: 12, height: 42)
+        ttsLog.addTarget(self, action: #selector(loadTtsLog), for: .touchUpInside)
+        let hostLog = makeButton("看宿主日志", size: 15, weight: .medium, radius: 12, height: 42)
+        hostLog.addTarget(self, action: #selector(loadHostLog), for: .touchUpInside)
+        let coreLog = makeButton("看 Core 日志", size: 15, weight: .medium, radius: 12, height: 42)
+        coreLog.addTarget(self, action: #selector(loadCoreLog), for: .touchUpInside)
+        let row2 = UIStackView(arrangedSubviews: [ttsLog, hostLog, coreLog])
+        row2.axis = .horizontal
+        row2.distribution = .fillEqually
+        row2.spacing = 10
+        let buttons = UIStackView(arrangedSubviews: [row1, row2])
+        buttons.axis = .vertical
+        buttons.spacing = 8
         buttons.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(buttons)
         view.addSubview(text)
@@ -1003,7 +1018,9 @@ final class DiagnosticsController: UIViewController {
     }
 
     private func refresh() {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         var lines = [
+            "译口袋 \(version)",
             "状态：\(Engine.shared.state.rawValue)",
             "后端：\(Settings.shared.baseUrl)",
             "麦克风：\(Capture.inputDescription())",
@@ -1022,5 +1039,32 @@ final class DiagnosticsController: UIViewController {
     @objc private func clearLogs() {
         Engine.shared.clearLogs()
         refresh()
+    }
+
+    @objc private func showLocal() {
+        refresh()
+    }
+
+    @objc private func loadTtsLog() { loadRemoteLog("rtstt-tts.err.log", title: "后端 TTS 错误") }
+    @objc private func loadHostLog() { loadRemoteLog("service-host.log", title: "后端服务宿主") }
+    @objc private func loadCoreLog() { loadRemoteLog("service-core.err.log", title: "后端 Core 错误") }
+
+    /// 直接看远端后端日志的尾部，判断朗读请求到底走到了哪一步
+    private func loadRemoteLog(_ name: String, title: String) {
+        text.text = "正在取远端日志 \(name)（最近 200 行）…"
+        Backend.shared.logsTail(name: name, lines: 200) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.text.text = "取不到 \(name)：\(error.localizedDescription)"
+                case .success(let log):
+                    let body = log.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.text.text = "===== \(title)（\(name)，最近 200 行，来自后端）=====
+"
+                        + (body.isEmpty ? "（这个日志是空的）" : body)
+                }
+            }
+        }
     }
 }
