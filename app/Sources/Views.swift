@@ -575,108 +575,92 @@ final class MainController: UIViewController {
 
 // MARK: - 对话记录
 
-final class HistoryController: UIViewController {
-    private let feedScroll = UIScrollView()
-    private let feedStack = UIStackView()
-    private let emptyLabel = makeLabel("还没有对话。", size: 17, color: .ykMuted)
-
+/// 用系统表格展示，稳当；原来自己拼的滚动布局不再用了
+final class HistoryController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "对话记录"
         view.backgroundColor = .ykBg
+        tableView.backgroundColor = .ykBg
+        tableView.separatorColor = UIColor(white: 1, alpha: 0.08)
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 76
+        tableView.register(HistoryCell.self, forCellReuseIdentifier: "cell")
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "清空", style: .plain, target: self, action: #selector(clearAll))
-        emptyLabel.textAlignment = .center
-        feedScroll.showsVerticalScrollIndicator = false
-        feedScroll.translatesAutoresizingMaskIntoConstraints = false
-        feedStack.axis = .vertical
-        feedStack.spacing = 12
-        feedStack.translatesAutoresizingMaskIntoConstraints = false
-        feedScroll.addSubview(feedStack)
-        NSLayoutConstraint.activate([
-            feedScroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            feedScroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            feedScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            feedScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            feedStack.topAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.topAnchor, constant: 16),
-            feedStack.bottomAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.bottomAnchor, constant: -16),
-            feedStack.leadingAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.leadingAnchor, constant: 20),
-            feedStack.trailingAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.trailingAnchor, constant: -20),
-            feedStack.widthAnchor.constraint(equalTo: feedScroll.frameLayoutGuide.widthAnchor, constant: -40),
-        ])
+    }
+
+    private var rows: [Engine.Turn] {
+        Engine.shared.turns.reversed()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        rebuild()
+        tableView.reloadData()
     }
 
-    private func rebuild() {
-        feedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let turns = Engine.shared.turns
-        if turns.isEmpty { feedStack.addArrangedSubview(emptyLabel) }
-        let textMax = max(180, (view.bounds.width - 40) * 0.86 - 30)
-        for turn in turns {
-            feedStack.addArrangedSubview(cell(for: turn, textMax: textMax))
-        }
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.feedScroll.layoutIfNeeded()
-            let bottom = self.feedScroll.contentSize.height - self.feedScroll.bounds.height
-            if bottom > 0 {
-                self.feedScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
-            }
-        }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        rows.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
+        (cell as? HistoryCell)?.configure(rows[indexPath.row])
+        return cell
     }
 
     @objc private func clearAll() {
         Engine.shared.clearHistory()
-        rebuild()
+        tableView.reloadData()
+    }
+}
+
+final class HistoryCell: UITableViewCell {
+    private let tagLabel = makeLabel("", size: 12, color: .ykMuted)
+    private let mainLabel = makeLabel("", size: 17, color: .ykFg)
+    private let subLabel = makeLabel("", size: 13, color: .ykMuted)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+        mainLabel.numberOfLines = 0
+        subLabel.numberOfLines = 0
+        let stack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel])
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+        ])
     }
 
-    /// 一句话一个气泡：我的靠右、青绿描边；对方的靠左
-    private func cell(for turn: Engine.Turn, textMax: CGFloat) -> UIView {
+    required init?(coder: NSCoder) {
+        fatalError("not used")
+    }
+
+    func configure(_ turn: Engine.Turn) {
         let mine = turn.who == .me
-        let bubble = UIView()
-        bubble.backgroundColor = mine ? .ykMine : .ykCard
-        bubble.layer.cornerRadius = 16
-        bubble.layer.borderWidth = 1
-        bubble.layer.borderColor = (mine ? UIColor.ykAccent : UIColor.ykAmber).withAlphaComponent(0.5).cgColor
-        let source = Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
-        var lines = [makeLabel(mine ? "我 · \(source)" : "对方 · \(source)", size: 12, color: .ykMuted)]
+        tagLabel.text = (mine ? "我 · " : "对方 · ") + Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
         if turn.text.isEmpty {
-            lines.append(makeLabel("正在听…", size: 17, color: .ykMuted))
+            mainLabel.text = "正在听…"
+            mainLabel.textColor = .ykMuted
+            subLabel.text = ""
         } else if mine {
-            lines.append(makeLabel(turn.text, size: 19, color: .ykFg, weight: .semibold))
-            if let en = turn.translations["en"] { lines.append(makeLabel("英语  \(en)", size: 15, color: .ykFg)) }
-            if let ms = turn.translations["ms"] { lines.append(makeLabel("马来语  \(ms)", size: 15, color: .ykFg)) }
+            mainLabel.text = turn.text
+            mainLabel.textColor = .ykFg
+            var parts: [String] = []
+            if let en = turn.translations["en"] { parts.append("英语  " + en) }
+            if let ms = turn.translations["ms"] { parts.append("马来语  " + ms) }
+            subLabel.text = parts.joined(separator: "\n")
         } else {
-            lines.append(makeLabel(turn.text, size: 15, color: .ykMuted))
-            if let zh = turn.translations["zh"] { lines.append(makeLabel(zh, size: 19, color: .ykFg, weight: .semibold)) }
+            mainLabel.text = turn.translations["zh"] ?? turn.text
+            mainLabel.textColor = .ykFg
+            subLabel.text = "原文  " + turn.text
         }
-        for label in lines { label.preferredMaxLayoutWidth = textMax }
-        let inner = UIStackView(arrangedSubviews: lines)
-        inner.axis = .vertical
-        inner.spacing = 6
-        let container = UIView()
-        bubble.translatesAutoresizingMaskIntoConstraints = false
-        inner.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(bubble)
-        bubble.addSubview(inner)
-        NSLayoutConstraint.activate([
-            inner.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 12),
-            inner.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -12),
-            inner.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14),
-            inner.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -14),
-            bubble.topAnchor.constraint(equalTo: container.topAnchor),
-            bubble.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            bubble.widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, multiplier: 0.86),
-        ])
-        if mine {
-            NSLayoutConstraint.activate([bubble.trailingAnchor.constraint(equalTo: container.trailingAnchor)])
-        } else {
-            NSLayoutConstraint.activate([bubble.leadingAnchor.constraint(equalTo: container.leadingAnchor)])
-        }
-        return container
     }
 }
 
@@ -701,6 +685,9 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeNavRow("诊断", "日志和设备信息") { [weak self] in
             self?.navigationController?.pushViewController(DiagnosticsController(), animated: true)
         })
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        stack.addArrangedSubview(makeLabel("译口袋 \(version)（\(build)）", size: 13, color: .ykMuted))
     }
 }
 
@@ -1019,15 +1006,21 @@ final class DiagnosticsController: UIViewController {
 
     private func refresh() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        var lines = [
-            "译口袋 \(version)",
+        var lines: [String] = []
+        let crash = CrashLog.read()
+        if !crash.isEmpty {
+            lines.append("上次闪退（最近一段）：")
+            lines.append(String(crash.suffix(1500)))
+            lines.append("")
+        }
+        lines.append(contentsOf: [
             "状态：\(Engine.shared.state.rawValue)",
             "后端：\(Settings.shared.baseUrl)",
             "麦克风：\(Capture.inputDescription())",
             "可选的麦克风：" + Capture.inputOptions().map { $0.portName }.joined(separator: "、"),
             "",
             "日志：",
-        ]
+        ])
         lines.append(contentsOf: Engine.shared.logs)
         text.text = lines.joined(separator: "\n")
     }
@@ -1038,6 +1031,7 @@ final class DiagnosticsController: UIViewController {
 
     @objc private func clearLogs() {
         Engine.shared.clearLogs()
+        CrashLog.clear()
         refresh()
     }
 
