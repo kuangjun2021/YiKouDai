@@ -1,0 +1,316 @@
+import Foundation
+
+enum BackendError: LocalizedError {
+    case notConfigured
+    case badURL
+    case http(Int, String)
+    case timeout(String)
+    case server(String)
+    case empty
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured: return "还没填 Key"
+        case .badURL: return "后端地址写得不对"
+        case .http(let code, let body):
+            let detail = body.isEmpty ? "" : "：" + body.prefix(120).description
+            return "服务器返回 \(code)\(detail)"
+        case .timeout(let what): return "\(what)超时"
+        case .server(let message): return "服务器说：\(message)"
+        case .empty: return "服务器没返回内容"
+        }
+    }
+}
+
+struct Transcription {
+    let text: String
+    let language: String
+    let probability: Double
+}
+
+/// 一次识别：连上 /v1/asr，发 auth，等 ready，发 start，发音频，发 stop，收 final
+final class AsrSession {
+    private var task: URLSessionWebSocketTask?
+    private let queue = DispatchQueue(label: "yikoudai.asr")
+    private var ready = false
+    private var finished = false
+    private var stopping = false
+    private var outgoing: [Data] = []
+    private var drainTimer: DispatchSourceTimer?
+    private var guardTimer: DispatchSourceTimer?
+    private var onResult: ((Result<Transcription, Error>) -> Void)?
+
+    /// queue 上的操作都走这里，避免几条线程同时改状态
+    private func onQueue(_ block: @escaping (AsrSession) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self, !self.finished else { return }
+            block(self)
+        }
+    }
+
+    func start(done: @escaping (Result<Transcription, Error>) -> Void) {
+        let settings = Settings.shared
+        var base = settings.baseUrl
+        if base.hasPrefix("https://") { base = "wss://" + String(base.dropFirst(8)) }
+        else if base.hasPrefix("http://") { base = "ws://" + String(base.dropFirst(7)) }
+        guard !settings.model.apiKey.isEmpty else {
+            done(.failure(BackendError.notConfigured))
+            return
+        }
+        guard let url = URL(string: base + "/v1/asr") else {
+            done(.failure(BackendError.badURL))
+            return
+        }
+        queue.sync {
+            onResult = done
+            let t = URLSession.shared.webSocketTask(with: url)
+            task = t
+            t.resume()
+            sendRaw(.string(Self.json(["type": "auth", "key": settings.model.apiKey, "client": settings.model.clientName])))
+            arm(10, "连接") { $0.fail(BackendError.timeout("连接")) }
+            receiveLoop()
+        }
+    }
+
+    func sendAudio(_ packet: Data) {
+        onQueue { s in
+            s.outgoing.append(packet)
+            // 最多攒 12 秒，再多的丢掉最旧的，别让延迟越滚越大
+            if s.outgoing.count > 600 { s.outgoing.removeFirst(s.outgoing.count - 600) }
+        }
+    }
+
+    /// 说完了：把攒着的音频发完，再发 stop
+    func finish() {
+        onQueue { s in
+            guard s.ready, !s.stopping else { return }
+            s.stopping = true
+            s.drainTimer?.cancel()
+            while !s.outgoing.isEmpty { s.sendRaw(.data(s.outgoing.removeFirst())) }
+            s.sendRaw(.string(#"{"type":"stop"}"#))
+            s.arm(20, "识别") { $0.fail(BackendError.timeout("识别")) }
+        }
+    }
+
+    /// 取消：不再回调结果，免得 Engine 把取消当成失败
+    func cancel() {
+        queue.sync {
+            guard !finished else { return }
+            finished = true
+            stopTimers()
+            onResult = nil
+            sendRaw(.string(#"{"type":"cancel"}"#))
+            close()
+        }
+    }
+
+    // MARK: - 内部
+
+    private func receiveLoop() {
+        task?.receive { [weak self] result in
+            guard let self = self else { return }
+            self.queue.async {
+                guard !self.finished else { return }
+                switch result {
+                case .failure(let error):
+                    self.fail(error)
+                case .success(let message):
+                    switch message {
+                    case .string(let text):
+                        self.handle(text)
+                    case .data(let data):
+                        if let text = String(data: data, encoding: .utf8) { self.handle(text) }
+                    @unknown default:
+                        break
+                    }
+                    if !self.finished { self.receiveLoop() }
+                }
+            }
+        }
+    }
+
+    private func handle(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+        switch type {
+        case "ready":
+            guard !ready, !finished else { return }
+            ready = true
+            guardTimer?.cancel()
+            sendRaw(.string(#"{"type":"start"}"#))
+            startDrain()
+        case "final":
+            let display = obj["displayText"] as? String ?? ""
+            let plain = obj["text"] as? String ?? ""
+            let language = obj["language"] as? String ?? ""
+            let probability = (obj["languageProbability"] as? NSNumber)?.doubleValue ?? 0
+            let result = Transcription(text: display.isEmpty ? plain : display, language: language, probability: probability)
+            succeed(result)
+        case "error":
+            let message = obj["message"] as? String ?? "识别出错"
+            fail(BackendError.server(message))
+        default:
+            break
+        }
+    }
+
+    /// 每 20 毫秒发一次。攒得多就一次发 5 包追上去，平时一包一包地发
+    private func startDrain() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.02, repeating: 0.02, leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.ready, !self.finished, !self.stopping else { return }
+            let burst = self.outgoing.count > 25 ? 5 : 1
+            for _ in 0..<burst {
+                guard !self.outgoing.isEmpty else { break }
+                self.sendRaw(.data(self.outgoing.removeFirst()))
+            }
+        }
+        timer.resume()
+        drainTimer = timer
+    }
+
+    private func arm(_ seconds: Double, _ label: String, _ fire: @escaping (AsrSession) -> Void) {
+        guardTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + seconds)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, !self.finished else { return }
+            fire(self)
+        }
+        timer.resume()
+        guardTimer = timer
+    }
+
+    private func sendRaw(_ message: URLSessionWebSocketTask.Message) {
+        task?.send(message) { _ in }
+    }
+
+    private func succeed(_ result: Transcription) {
+        guard !finished else { return }
+        finished = true
+        stopTimers()
+        close()
+        let callback = onResult
+        onResult = nil
+        callback?(.success(result))
+    }
+
+    private func fail(_ error: Error) {
+        guard !finished else { return }
+        finished = true
+        stopTimers()
+        close()
+        let callback = onResult
+        onResult = nil
+        callback?(.failure(error))
+    }
+
+    private func stopTimers() {
+        drainTimer?.cancel()
+        guardTimer?.cancel()
+        drainTimer = nil
+        guardTimer = nil
+    }
+
+    private func close() {
+        task?.close(with: .normalClosure, reason: nil) { _ in }
+        task = nil
+    }
+
+    private static func json(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+}
+
+/// 翻译、朗读、健康检查这几个普通接口
+final class Backend {
+    static let shared = Backend()
+
+    private func authorizedRequest(_ path: String, method: String, body: [String: Any]?, timeout: TimeInterval) -> URLRequest? {
+        let settings = Settings.shared
+        guard !settings.model.apiKey.isEmpty, let url = URL(string: settings.baseUrl + path) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = method
+        request.setValue(settings.model.apiKey, forHTTPHeaderField: "X-API-Key")
+        request.setValue(settings.model.clientName, forHTTPHeaderField: "X-Client-Name")
+        if let body = body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        return request
+    }
+
+    private func send(_ request: URLRequest?, done: @escaping (Result<Data, Error>) -> Void) {
+        guard let request = request else {
+            done(.failure(BackendError.notConfigured))
+            return
+        }
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            if let error = error { done(.failure(error)); return }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data = data else { done(.failure(BackendError.empty)); return }
+            guard (200..<300).contains(code) else {
+                done(.failure(BackendError.http(code, String(data: data, encoding: .utf8) ?? "")))
+                return
+            }
+            done(.success(data))
+        }.resume()
+    }
+
+    /// 返回各目标语言的译文，例如 ["en": "...", "ms": "..."]
+    func translate(text: String, source: String, targets: [String], terms: Bool,
+                   done: @escaping (Result<[String: String], Error>) -> Void) {
+        let body: [String: Any] = [
+            "text": text,
+            "source": source,
+            "segmentId": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "terms": terms,
+            "targets": targets,
+        ]
+        send(authorizedRequest("/v1/translate", method: "POST", body: body, timeout: 20)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let translations = obj["translations"] as? [String: String] else {
+                    done(.failure(BackendError.server("翻译返回的格式不对")))
+                    return
+                }
+                done(.success(translations))
+            }
+        }
+    }
+
+    /// 返回一段 wav 音频
+    func tts(text: String, lang: String, voice: String, rate: Int, terms: Bool,
+             done: @escaping (Result<Data, Error>) -> Void) {
+        let body: [String: Any] = [
+            "lang": lang,
+            "text": text,
+            "voice": voice,
+            "rate": rate,
+            "segmentId": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "chunkIndex": 0,
+            "chunkCount": 1,
+            "terms": terms,
+        ]
+        send(authorizedRequest("/v1/tts", method: "POST", body: body, timeout: 40), done: done)
+    }
+
+    /// 设置页的“保存并测试”：能通就返回服务器回的内容
+    func health(done: @escaping (Result<String, Error>) -> Void) {
+        send(authorizedRequest("/v1/health", method: "GET", body: nil, timeout: 10)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                done(.success(String(data: data, encoding: .utf8) ?? ""))
+            }
+        }
+    }
+}

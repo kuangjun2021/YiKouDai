@@ -1,0 +1,41 @@
+name: Build YiKouDai
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: brew install xcodegen ldid dpkg
+
+      - name: Generate Xcode project
+        working-directory: app
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          xcodebuild -project app/YiKouDai.xcodeproj \
+            -scheme YiKouDai \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            -quiet build
+
+      - name: Package deb
+        run: |
+          chmod +x scripts/package.sh
+          scripts/package.sh "0.1.0"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YiKouDai-deb
+          path: out/*.deb
+          if-no-files-found: error

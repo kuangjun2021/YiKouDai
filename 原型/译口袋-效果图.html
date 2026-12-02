@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>译口袋 · 效果图 v0.1</title>
+<style>
+  :root {
+    /* 图纸（外层页面） */
+    --b-bg: #F4F2EC;
+    --b-surface: #FFFFFF;
+    --b-fg: #141A2E;
+    --b-muted: #55607A;
+    --b-border: #DCD8CE;
+    --b-accent: #0A6F68;
+    /* 手机屏幕：取自现有图标“译”的青绿与深藏青 */
+    --s-bg: #0E1730;
+    --s-surface: #17224A;
+    --s-fg: #EAF0FA;
+    --s-muted: #A3B0CC;
+    --s-faint: #7E8DB0;
+    --s-border: rgba(255, 255, 255, 0.12);
+    --accent: #78D8D0;
+    --on-accent: #002060;
+    --accent-soft: rgba(120, 216, 208, 0.34);
+    --warn: #F5B942;
+    --danger: #FF8A80;
+
+    --font-display: 'Iowan Old Style', 'Charter', Georgia, 'Songti SC', 'STSong', 'SimSun', 'Noto Serif SC', serif;
+    --font-body: 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+    --font-mono: 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+
+    --fs-h1: 56px;
+    --fs-h2: 28px;
+    --fs-h3: 18px;
+    --fs-body: 16px;
+    --fs-meta: 14px;
+    --space: 24px;
+    --radius: 18px;
+    --dur: 150ms;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--b-bg);
+    color: var(--b-fg);
+    font-family: var(--font-body);
+    font-size: var(--fs-body);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  :focus-visible { outline: 2px solid var(--b-accent); outline-offset: 3px; }
+  .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  /* ───────── 图纸：页头与章节 ───────── */
+  .wrap { max-width: 1340px; margin: 0 auto; padding: 40px 32px 64px; }
+  .eyebrow { margin: 0 0 8px; font-size: var(--fs-meta); letter-spacing: 0.02em; color: var(--b-accent); font-weight: 500; }
+  h1 { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: var(--fs-h1); line-height: 1.05; letter-spacing: -0.02em; }
+  .lede { max-width: 40em; margin: 14px 0 0; font-size: 18px; line-height: 1.6; }
+  .demo-note { margin: 8px 0 0; font-size: var(--fs-meta); color: var(--b-muted); }
+
+  .jump { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; }
+  .jump a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--b-border); background: var(--b-surface); color: var(--b-fg); font-size: var(--fs-meta); font-weight: 500; letter-spacing: 0.02em; text-decoration: none; }
+  .jump a:hover { border-color: var(--b-fg); }
+  section { margin-top: 56px; }
+  .sec-head { display: flex; align-items: baseline; gap: 14px; border-top: 1px solid var(--b-border); padding-top: 18px; margin-bottom: 22px; }
+  .sec-head h2 { margin: 0; font-family: var(--font-display); font-weight: 600; font-size: var(--fs-h2); line-height: 1.15; letter-spacing: -0.015em; }
+  .sec-head p { margin: 0; font-size: var(--fs-meta); color: var(--b-muted); max-width: 46em; }
+
+  /* ───────── 三个特点 ───────── */
+  .traits { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border-top: 1px solid var(--b-border); border-bottom: 1px solid var(--b-border); }
+  .traits li { padding: 22px 24px 24px 0; }
+  .traits li + li { border-left: 1px solid var(--b-border); padding-left: 24px; }
+  .traits .n { display: block; font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--b-accent); margin-bottom: 6px; }
+  .traits h3 { margin: 0 0 8px; font-size: var(--fs-h3); line-height: 1.3; font-weight: 600; letter-spacing: -0.01em; }
+  .traits p { margin: 0; font-size: 15px; line-height: 1.6; }
+  .traits p small { display: block; margin-top: 6px; font-size: var(--fs-meta); color: var(--b-muted); }
+
+  /* ───────── 效果图网格 ───────── */
+  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px 28px; }
+  .shot { margin: 0; }
+  .shot-stage { position: relative; width: 100%; }
+  .shot figcaption { margin-top: 14px; }
+  .shot h3 { margin: 0 0 6px; font-size: var(--fs-h3); font-weight: 600; line-height: 1.3; }
+  .shot h3 span { font-weight: 400; color: var(--b-muted); font-size: var(--fs-meta); margin-left: 6px; }
+  .shot ul { margin: 0; padding-left: 1.1em; font-size: 15px; line-height: 1.55; }
+  .shot ul li + li { margin-top: 3px; }
+  .try { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 4px 10px; border-radius: 999px; background: var(--b-surface); border: 1px solid var(--b-border); font-size: var(--fs-meta); color: var(--b-fg); }
+  .try svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  @media (max-width: 1100px) { .shots { grid-template-columns: repeat(2, 1fr); } .traits { grid-template-columns: 1fr; } .traits li + li { border-left: 0; border-top: 1px solid var(--b-border); padding-left: 0; } }
+  @media (max-width: 700px) { .wrap { padding: 28px 18px 48px; } :root { --fs-h1: 44px; --fs-h2: 24px; } .shots { grid-template-columns: 1fr; } .lede { font-size: 17px; } }
+
+  /* ───────── 对比与决定 ───────── */
+  .two-col { display: grid; grid-template-columns: 1.25fr 1fr; gap: 32px; align-items: start; }
+  @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; background: var(--b-surface); border: 1px solid var(--b-border); border-radius: var(--radius); overflow: hidden; font-size: 15px; }
+  th, td { padding: 12px 16px; text-align: left; vertical-align: top; border-top: 1px solid var(--b-border); line-height: 1.5; }
+  thead th { border-top: 0; font-weight: 600; font-size: var(--fs-meta); letter-spacing: 0.02em; color: var(--b-muted); background: var(--b-bg); }
+  tbody th { font-weight: 500; width: 32%; }
+  td.weak { color: var(--b-muted); }
+  .panel { background: var(--b-surface); border: 1px solid var(--b-border); border-radius: var(--radius); padding: 20px 22px; }
+  .panel + .panel { margin-top: 20px; }
+  .panel h3 { margin: 0 0 12px; font-size: var(--fs-h3); font-weight: 600; }
+  .panel dl { margin: 0; }
+  .panel dt { font-weight: 600; margin-top: 12px; }
+  .panel dt:first-child { margin-top: 0; }
+  .panel dd { margin: 2px 0 0; color: var(--b-fg); }
+  .panel ul { margin: 0; padding-left: 1.1em; }
+  .panel ul li + li { margin-top: 4px; }
+  .gate { border-left: 3px solid var(--b-accent); padding: 2px 0 2px 14px; margin-top: 16px; font-size: 15px; line-height: 1.6; }
+  footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--b-border); font-size: var(--fs-meta); color: var(--b-muted); max-width: 60em; }
+
+  /* ───────── 手机屏幕（390×844，按比例缩放） ───────── */
+  .screen {
+    position: absolute; left: calc(50% - 195px); top: 0;
+    width: 390px; height: 844px;
+    border-radius: 44px; overflow: hidden;
+    background: var(--s-bg); color: var(--s-fg);
+    font-family: var(--font-body); font-size: 15px; line-height: 1.5;
+    display: flex; flex-direction: column;
+    transform-origin: top center;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 28px 60px -12px rgba(10, 20, 50, 0.38);
+  }
+  .statusbar { flex: 0 0 54px; padding: 14px 26px 0; display: flex; justify-content: space-between; align-items: flex-start; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .statusbar .right { display: inline-flex; align-items: center; gap: 6px; }
+  .statusbar svg { width: 17px; height: 11px; fill: currentColor; }
+  .statusbar .battery { width: 25px; }
+  .home-indicator { flex: 0 0 28px; position: relative; }
+  .home-indicator::after { content: ''; position: absolute; left: 50%; bottom: 8px; width: 134px; height: 5px; border-radius: 999px; background: var(--s-fg); opacity: 0.85; transform: translateX(-50%); }
+
+  .appbar { display: flex; align-items: center; justify-content: space-between; padding: 2px 12px 0 18px; }
+  .brand { font-family: var(--font-display); font-size: 20px; font-weight: 600; line-height: 1.1; letter-spacing: -0.01em; }
+  .appnav { display: flex; }
+  .iconbtn { width: 44px; height: 44px; border-radius: 999px; border: 0; background: transparent; color: var(--s-fg); display: grid; place-items: center; font: inherit; }
+  .iconbtn svg, .subbtn svg, .rowbtn svg, .speakbar svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+  .scenes { display: flex; gap: 4px; padding: 2px 16px 4px; }
+  .scene { flex: 1; min-height: 44px; border-radius: 12px; border: 1px solid var(--s-border); background: transparent; color: var(--s-muted); font: inherit; font-size: 15px; font-weight: 500; letter-spacing: 0.02em; cursor: pointer; transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
+  .scene[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+
+  .statline { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 20px; font-size: 14px; color: var(--s-muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+  [data-state="offline"] .dot { background: var(--danger); }
+
+  .convo { flex: 1 1 auto; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; padding: 4px 16px; }
+  .msg { background: var(--s-surface); border: 1px solid var(--s-border); border-radius: 18px; padding: 12px 14px; }
+  .msg-tag { display: flex; align-items: center; gap: 8px; font-size: 13px; letter-spacing: 0.01em; color: var(--s-muted); }
+  .msg-tag .who { color: var(--s-fg); font-weight: 500; }
+  .msg-src { margin: 4px 0 0; font-size: 15px; color: var(--s-muted); }
+  .msg-dst { margin: 4px 0 0; font-size: 26px; line-height: 1.3; letter-spacing: -0.01em; font-weight: 600; }
+  .msg-alt { margin: 6px 0 0; font-size: 14px; line-height: 1.5; color: var(--s-muted); }
+  .msg.is-old { padding: 10px 14px; }
+  .msg.is-old .msg-dst { font-size: 17px; font-weight: 500; letter-spacing: 0; }
+  .term { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--s-border); font-size: 12px; letter-spacing: 0.02em; color: var(--s-fg); }
+  .term svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  .msg[hidden] { display: none; }
+
+  .speakbar { display: none; align-items: center; gap: 10px; min-height: 44px; margin: 0 16px; padding: 0 14px; border-radius: 14px; background: var(--s-surface); border: 1px solid var(--s-border); font-size: 14px; }
+  [data-state="speaking"] .speakbar { display: flex; }
+  .speakbar .track { flex: 1; height: 4px; border-radius: 999px; background: var(--s-border); overflow: hidden; }
+  .speakbar .track span { display: block; width: 46%; height: 100%; background: var(--accent); }
+  .speakbar svg { width: 18px; height: 18px; }
+
+  .offline { display: none; margin: 0 16px 10px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--danger); background: var(--s-surface); }
+  [data-state="offline"] .offline { display: grid; grid-template-columns: 24px 1fr; gap: 10px; align-items: start; }
+  .offline svg { width: 22px; height: 22px; stroke: var(--danger); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; margin-top: 1px; }
+  .offline p { margin: 0; font-size: 14px; line-height: 1.5; }
+  .offline strong { display: block; font-size: 15px; font-weight: 600; color: var(--danger); }
+  .offline button { grid-column: 2; justify-self: start; margin-top: 8px; min-height: 40px; padding: 0 14px; border-radius: 12px; border: 0; background: var(--danger); color: var(--s-bg); font: inherit; font-weight: 600; font-size: 14px; }
+  .offline .still { grid-column: 2; margin-top: 6px; font-size: 14px; color: var(--s-muted); }
+
+  .dock { flex: 0 0 auto; padding: 6px 16px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .bigwrap { position: relative; width: 160px; height: 160px; display: grid; place-items: center; }
+  .bigwrap::before, .bigwrap::after { content: ''; position: absolute; border-radius: 50%; pointer-events: none; }
+  .bigwrap::before { inset: 12px; border: 2px solid var(--accent-soft); }
+  .bigwrap::after { inset: 0; border: 1px solid var(--s-border); }
+  .bigbtn { position: relative; width: 112px; height: 112px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; align-content: center; gap: 4px; font: inherit; font-size: 15px; font-weight: 600; letter-spacing: 0.02em; cursor: pointer; transition: transform 100ms var(--ease); }
+  .bigbtn:active { transform: translateY(2px); }
+  .bigbtn svg { width: 32px; height: 32px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .bigbtn .cap { padding: 0 10px; }
+  [data-state="held"] .bigbtn { box-shadow: 0 0 0 10px var(--accent-soft); }
+  [data-state="speaking"] .bigbtn { background: var(--s-surface); color: var(--s-fg); border: 2px solid var(--s-border); }
+  .pulse { animation: pulse 800ms var(--ease) 5 both; }
+  @keyframes pulse { from { box-shadow: 0 0 0 0 var(--accent-soft); } to { box-shadow: 0 0 0 18px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } .bigbtn, .scene { transition: none; } }
+
+  .subrow { display: flex; gap: 8px; width: 100%; }
+  .subbtn { flex: 1; min-height: 48px; border-radius: 14px; border: 1px solid var(--s-border); background: var(--s-surface); color: var(--s-fg); font: inherit; font-size: 15px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .subbtn svg { width: 20px; height: 20px; }
+
+  .noise { display: none; width: 100%; }
+  [data-scene="shop"] .noise { display: block; }
+  .noise .bar { height: 6px; border-radius: 999px; background: var(--s-border); overflow: hidden; }
+  .noise .bar span { display: block; width: 78%; height: 100%; background: var(--warn); }
+  .noise .cap { display: flex; justify-content: space-between; margin-top: 4px; font-size: 13px; letter-spacing: 0.01em; color: var(--s-muted); }
+  .noise .cap b { font-weight: 500; color: var(--s-fg); }
+  .lab-office, .lab-shop { display: none; }
+  [data-scene="office"] .lab-office { display: block; }
+  [data-scene="shop"] .lab-shop { display: block; }
+  [data-scene="office"] .off-hide, [data-scene="shop"] .shop-hide { display: none !important; }
+
+  /* 翻转给对方看 */
+  .flipstage { flex: 1 1 auto; display: grid; place-items: center; padding: 24px; transform: rotate(180deg); }
+  .flipcard { text-align: center; max-width: 330px; }
+  .flip-tag { margin: 0 0 14px; font-size: 15px; letter-spacing: 0.02em; color: var(--s-muted); }
+  .flip-dst { margin: 0; font-size: 38px; line-height: 1.25; letter-spacing: -0.015em; font-weight: 600; }
+  .flip-alt { margin: 16px 0 0; font-size: 17px; line-height: 1.5; color: var(--s-muted); }
+  .flipstrip { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; min-height: 52px; margin: 0 16px 8px; padding: 0 6px 0 16px; border-radius: 16px; background: var(--s-surface); border: 1px solid var(--s-border); font-size: 14px; }
+  .flipstrip .track { flex: 1; height: 4px; border-radius: 999px; background: var(--s-border); overflow: hidden; }
+  .flipstrip .track span { display: block; width: 64%; height: 100%; background: var(--accent); }
+  .flipstrip button { min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--s-border); background: transparent; color: var(--s-fg); font: inherit; font-weight: 500; font-size: 14px; }
+  .flipstrip svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* 列表页与表单页 */
+  .pagehead { display: flex; align-items: center; gap: 4px; padding: 2px 12px 6px 8px; }
+  .pagehead h2 { margin: 0; flex: 1; font-family: var(--font-display); font-size: 24px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; }
+  .textbtn { min-height: 44px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: var(--s-fg); font: inherit; font-size: 15px; font-weight: 500; }
+  .pagebody { flex: 1 1 auto; overflow: hidden; padding: 4px 16px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .hint { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--s-border); font-size: 14px; color: var(--s-muted); }
+  .hint svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .rowcard { display: grid; grid-template-columns: 1fr 44px; align-items: center; gap: 10px; padding: 12px 8px 12px 14px; border-radius: 16px; background: var(--s-surface); border: 1px solid var(--s-border); }
+  .rowcard .t { font-size: 16px; font-weight: 500; line-height: 1.5; }
+  .rowcard .s { font-size: 14px; line-height: 1.5; color: var(--s-muted); margin-top: 3px; }
+  .rowcard time { display: block; font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.01em; color: var(--s-muted); margin-bottom: 3px; }
+  .rowbtn { width: 44px; height: 44px; border-radius: 999px; border: 0; background: transparent; color: var(--s-fg); display: grid; place-items: center; }
+  .group { margin: 6px 0 -2px; font-size: 13px; letter-spacing: 0.01em; color: var(--s-muted); }
+  .search { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 14px; border-radius: 14px; background: var(--s-surface); border: 1px solid var(--s-border); }
+  .search svg { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--s-muted); }
+  .search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--s-fg); font: inherit; font-size: 15px; padding: 10px 0; }
+  .switchrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 0 8px 0 14px; border-radius: 16px; background: var(--s-surface); border: 1px solid var(--s-border); font-size: 15px; }
+  .switchrow input { width: 26px; height: 26px; margin: 0 6px 0 0; accent-color: var(--s-bg); }
+  .switchrow label { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; }
+  .field { display: block; padding: 12px 14px; border-radius: 16px; background: var(--s-surface); border: 1px solid var(--s-border); }
+  .field span { display: block; font-size: 13px; letter-spacing: 0.01em; color: var(--s-muted); margin-bottom: 4px; }
+  .field input { width: 100%; border: 0; background: transparent; color: var(--s-fg); font: inherit; font-size: 16px; padding: 6px 0; min-height: 32px; }
+  .field small { display: block; font-size: 13px; line-height: 1.5; color: var(--s-muted); }
+  .field input::placeholder { color: var(--s-muted); opacity: 0.7; }
+  .primary { min-height: 52px; border: 0; border-radius: 16px; background: var(--accent); color: var(--on-accent); font: inherit; font-size: 17px; font-weight: 600; letter-spacing: 0.02em; }
+  .intro { margin: 6px 4px 4px; }
+  .intro h2 { margin: 0; font-family: var(--font-display); font-size: 28px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; }
+  .intro p { margin: 8px 0 0; font-size: 15px; line-height: 1.5; color: var(--s-muted); }
+
+  .lab-held { display: none; }
+  [data-state="held"] .lab-held { display: block; }
+  [data-state="held"] .lab-shop, [data-state="held"] .lab-office { display: none; }
+  [data-state="offline"] .bigbtn { background: var(--s-surface); color: var(--s-muted); }
+  .lab-dyn { display: none; }
+  [data-run="1"] .lab-dyn { display: block; }
+  [data-run="1"] .lab-office, [data-run="1"] .lab-shop, [data-run="1"] .lab-held { display: none; }
+  [data-state="offline"] .bigwrap::before { border-color: var(--s-border); }
+  .statline, .hint, .msg-tag { margin: 0; }
+  .noise .cap { margin: 4px 0 0; }
+  .rowcard.noact { grid-template-columns: 1fr; padding-right: 14px; }
+  .sec-head { flex-wrap: wrap; row-gap: 6px; }
+  .screen input::placeholder { color: var(--s-faint); opacity: 1; }
+  .switchrow input {
+    appearance: none; -webkit-appearance: none;
+    width: 50px; height: 30px; margin: 0 8px 0 0; border-radius: 999px;
+    background: var(--s-border); position: relative; cursor: pointer;
+    transition: background-color var(--dur) var(--ease);
+  }
+  .switchrow input::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%;
+    background: var(--s-fg); transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  }
+  .switchrow input:checked { background: var(--accent); }
+  .switchrow input:checked::after { transform: translateX(20px); background: var(--on-accent); }
+
+  /* 图纸上的说明块：状态一览、颜色与字号 */
+  .spec { margin: 0; background: var(--b-surface); border: 1px solid var(--b-border); border-radius: var(--radius); padding: 20px 22px; align-self: start; }
+  .spec h3 { margin: 0 0 12px; font-size: var(--fs-h3); font-weight: 600; }
+  .spec h3 span { font-weight: 400; color: var(--b-muted); font-size: var(--fs-meta); margin-left: 6px; }
+  .states { list-style: none; margin: 0; padding: 0; }
+  .states li { display: grid; grid-template-columns: 12px 1fr auto; gap: 12px; align-items: center; min-height: 54px; border-top: 1px solid var(--b-border); font-size: 15px; line-height: 1.5; }
+  .states li:first-child { border-top: 0; }
+  .states .sd { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  .states .sd.off { background: var(--danger); }
+  .states .sd.dim { background: var(--s-muted); }
+  .states strong { display: block; font-weight: 600; }
+  .states .btn-lab { font-size: var(--fs-meta); color: var(--b-muted); text-align: right; max-width: 9em; }
+  .swatches { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px 18px; margin: 0; }
+  .swatches div { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: center; font-size: var(--fs-meta); }
+  .swatches i { display: block; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--b-border); }
+  .swatches span { display: block; line-height: 1.35; }
+  .type { margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--b-border); font-size: var(--fs-meta); line-height: 1.9; }
+  .sb-sig rect, .sb-bat rect { fill: currentColor; }
+  .sb-bat .o { fill: none; stroke: currentColor; stroke-opacity: 0.45; }
+  .sb-bat .f { fill: currentColor; fill-opacity: 0.45; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pulse { animation: none; }
+    .bigbtn, .scene, .switchrow input, .switchrow input::after { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header data-od-id="board-head">
+    <p class="eyebrow">LiveTranslatePocket · 效果图 v0.1 · <span class="num">2026-11-30</span></p>
+    <h1>译口袋</h1>
+    <p class="lede">厂里自己的翻译机。手机只管收音和播放，识别、翻译、朗读都走公司的 LiveTranslate Pro 后端，后端一行不改。</p>
+    <p class="demo-note">图中对话、时间、条数均为演示数据，不是真实记录。</p>
+  </header>
+
+  <nav class="jump" aria-label="页面导航" data-od-id="jump">
+    <a href="#traits">三个特点</a>
+    <a href="#main-screens">主界面</a>
+    <a href="#utility-screens">实用件</a>
+    <a href="#compare">对比与待定项</a>
+  </nav>
+
+  <main>
+    <section id="traits" aria-labelledby="traits-h" data-od-id="traits">
+      <div class="sec-head">
+        <h2 id="traits-h">凭什么不用谷歌翻译</h2>
+        <p>通用翻译谷歌更强，我们不比那个。只做谷歌给不了的三件事。</p>
+      </div>
+      <ol class="traits">
+        <li data-od-id="trait-1">
+          <span class="n num" aria-hidden="true">01</span>
+          <h3>懂你们厂的话</h3>
+          <p>翻译时自动套用电脑端维护的术语库。厂里的叫法、产品名、工序名不会被翻成通用词。<small>手机只读不改，Key 保持低权限。</small></p>
+        </li>
+        <li data-od-id="trait-2">
+          <span class="n num" aria-hidden="true">02</span>
+          <h3>一句话，两种话</h3>
+          <p>你说中文，英语和马来语同时出。对方说马来语还是英语，自动认，并跟着对方刚才用的语言朗读，不用提前选语言对。</p>
+        </li>
+        <li data-od-id="trait-3">
+          <span class="n num" aria-hidden="true">03</span>
+          <h3>朗读不抢话，车间不乱触发</h3>
+          <p>朗读时麦克风自动暂停，读完立刻接着听。进车间切到“按住说话”，压机和风枪的声音不会被当成说话。</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="main-screens" aria-labelledby="main-h" data-od-id="main-screens">
+      <div class="sec-head">
+        <h2 id="main-h">主界面：两个场景，一个翻转</h2>
+        <p>场景决定“怎么听”，翻转决定“给谁看”，其余交给自动识别。</p>
+      </div>
+      <div class="shots">
+
+        <figure class="shot" data-od-id="shot-a">
+          <div class="shot-stage">
+            <div class="screen" id="screen-a" data-od-id="screen-a" data-scene="office" data-state="listening">
+              <div class="statusbar"><span class="num">9:41</span><span class="right"><svg viewBox="0 0 17 11" class="sb-sig" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="0.6"/><rect x="4" y="5" width="3" height="6" rx="0.6"/><rect x="8" y="3" width="3" height="8" rx="0.6"/><rect x="12" y="0" width="3" height="11" rx="0.6"/></svg><svg viewBox="0 0 17 11" aria-hidden="true"><path d="M8.5 1.5C5.5 1.5 2.7 2.6 0.5 4.6L2 6.1C3.8 4.5 6.1 3.6 8.5 3.6c2.4 0 4.7.9 6.5 2.5l1.5-1.5c-2.2-2-5-3.1-8-3.1zM3.5 7.6 5 9.1c1-.9 2.2-1.4 3.5-1.4 1.3 0 2.5.5 3.5 1.4l1.5-1.5c-1.4-1.3-3.1-2-5-2-1.9 0-3.6.7-5 2zM6.5 10.6l2 2 2-2c-.5-.5-1.2-.8-2-.8s-1.5.3-2 .8z"/></svg><svg class="battery sb-bat" viewBox="0 0 25 11" aria-hidden="true"><rect class="o" x="0.5" y="0.5" width="21" height="10" rx="2.5"/><rect class="f" x="22" y="3.5" width="1.5" height="4" rx="0.4"/><rect x="2" y="2" width="18" height="7" rx="1.4"/></svg></span></div>
+              <div class="appbar">
+                <span class="brand">译口袋</span>
+                <nav class="appnav" aria-label="页面">
+                  <button class="iconbtn" type="button" aria-label="常用语"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+                  <button class="iconbtn" type="button" aria-label="对话记录"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+                  <button class="iconbtn" type="button" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+                </nav>
+              </div>
+              <div class="scenes" role="group" aria-label="场景">
+                <button class="scene" type="button" data-scene-btn="office" aria-pressed="true">办公室</button>
+                <button class="scene" type="button" data-scene-btn="shop" aria-pressed="false">车间</button>
+              </div>
+              <p class="statline" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="txt">已连接 · 聆听中 · 对方听：马来语</span></p>
+              <div class="convo">
+                <article class="msg is-old">
+                  <p class="msg-tag"><span class="who">你说</span><span>中文</span></p>
+                  <p class="msg-dst" lang="ms">Semua batch ini check penuh dulu.</p>
+                  <p class="msg-alt">今天这批先全检。</p>
+                </article>
+                <article class="msg is-old">
+                  <p class="msg-tag"><span class="who">对方说</span><span>马来语</span></p>
+                  <p class="msg-dst">这批毛刺很多，能再检查一下吗？</p>
+                </article>
+                <article class="msg" id="demo-a" hidden>
+                  <p class="msg-tag"><span class="who">对方说</span><span>马来语</span></p>
+                  <p class="msg-src">Mesin ini kadang-kadang jam, lepas tu produk jadi cacat.</p>
+                  <p class="msg-dst">这台机器有时卡料，然后产品就不良了。</p>
+                </article>
+                <article class="msg" id="demo-b" hidden>
+                  <p class="msg-tag"><span class="who">你说</span><span>中文</span><span class="term"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>术语 · 不良</span></p>
+                  <p class="msg-src">不良品先隔离，叫领班来看。</p>
+                  <p class="msg-dst">Asingkan produk cacat dulu, panggil penyelia datang tengok.</p>
+                  <p class="msg-alt">EN · Quarantine the defects first and call the supervisor over.</p>
+                </article>
+              </div>
+              <div class="speakbar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg><span class="track" aria-hidden="true"><span></span></span><span>朗读中 · 麦克风暂停</span></div>
+              <div class="dock">
+                <div class="bigwrap">
+                  <button class="bigbtn" type="button" id="bigbtn-a" aria-label="开始聆听">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+                    <span class="cap lab-office">点一下停</span>
+                    <span class="cap lab-shop">按住说话</span>
+                    <span class="cap lab-held">松手出结果</span>
+                    <span class="cap lab-dyn">在听</span>
+                  </button>
+                </div>
+                <div class="noise" aria-label="环境噪声：高">
+                  <div class="bar" aria-hidden="true"><span></span></div>
+                  <p class="cap"><span>环境噪声 <b>高</b> · 贴近点说</span><span class="num">72 dB</span></p>
+                </div>
+                <div class="subrow">
+                  <button class="subbtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>常用语</button>
+                  <button class="subbtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.7"/><path d="M18 3v4h-4"/><path d="M20 12a8 8 0 0 1-13.7 5.7"/><path d="M6 21v-4h4"/></svg>翻转给对方</button>
+                </div>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <span class="try"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg>可点：点大按钮演示一遍</span>
+            <h3>办公室 · 连续听<span>主界面</span></h3>
+            <ul>
+              <li>点一下开始听，自动断句、自动认语言；再点一下停。</li>
+              <li>最新一句大字贴着按钮，递到对方眼前也看得清。</li>
+              <li>“对方听”跟着对方上一句的语言走，也能手动改。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <figure class="shot" data-od-id="shot-b">
+          <div class="shot-stage">
+            <div class="screen" data-od-id="screen-b" data-scene="shop" data-state="held">
+              <div class="statusbar"><span class="num">9:41</span><span class="right"><svg viewBox="0 0 17 11" class="sb-sig" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="0.6"/><rect x="4" y="5" width="3" height="6" rx="0.6"/><rect x="8" y="3" width="3" height="8" rx="0.6"/><rect x="12" y="0" width="3" height="11" rx="0.6"/></svg><svg viewBox="0 0 17 11" aria-hidden="true"><path d="M8.5 1.5C5.5 1.5 2.7 2.6 0.5 4.6L2 6.1C3.8 4.5 6.1 3.6 8.5 3.6c2.4 0 4.7.9 6.5 2.5l1.5-1.5c-2.2-2-5-3.1-8-3.1zM3.5 7.6 5 9.1c1-.9 2.2-1.4 3.5-1.4 1.3 0 2.5.5 3.5 1.4l1.5-1.5c-1.4-1.3-3.1-2-5-2-1.9 0-3.6.7-5 2zM6.5 10.6l2 2 2-2c-.5-.5-1.2-.8-2-.8s-1.5.3-2 .8z"/></svg><svg class="battery sb-bat" viewBox="0 0 25 11" aria-hidden="true"><rect class="o" x="0.5" y="0.5" width="21" height="10" rx="2.5"/><rect class="f" x="22" y="3.5" width="1.5" height="4" rx="0.4"/><rect x="2" y="2" width="18" height="7" rx="1.4"/></svg></span></div>
+              <div class="appbar">
+                <span class="brand">译口袋</span>
+                <nav class="appnav" aria-label="页面">
+                  <button class="iconbtn" type="button" aria-label="常用语"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+                  <button class="iconbtn" type="button" aria-label="对话记录"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+                  <button class="iconbtn" type="button" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+                </nav>
+              </div>
+              <div class="scenes" role="group" aria-label="场景">
+                <button class="scene" type="button" aria-pressed="false">办公室</button>
+                <button class="scene" type="button" aria-pressed="true">车间</button>
+              </div>
+              <p class="statline"><span class="dot" aria-hidden="true"></span><span class="txt">车间 · 噪声高 · 正在听你说话</span></p>
+              <div class="convo">
+                <article class="msg is-old">
+                  <p class="msg-tag"><span class="who">你说</span><span>中文</span></p>
+                  <p class="msg-dst">Boleh tengok mesin ini sebentar?</p>
+                  <p class="msg-alt">你能过来看一下这台机器吗？</p>
+                </article>
+              </div>
+              <div class="dock">
+                <div class="bigwrap">
+                  <button class="bigbtn" type="button" aria-label="松手出结果">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+                    <span class="cap lab-held">松手出结果</span>
+                    <span class="cap lab-shop">按住说话</span>
+                  </button>
+                </div>
+                <div class="noise" aria-label="环境噪声：高">
+                  <div class="bar" aria-hidden="true"><span></span></div>
+                  <p class="cap"><span>环境噪声 <b>高</b> · 贴近点说</span><span class="num">78 dB</span></p>
+                </div>
+                <div class="subrow">
+                  <button class="subbtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>常用语</button>
+                  <button class="subbtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.7"/><path d="M18 3v4h-4"/><path d="M20 12a8 8 0 0 1-13.7 5.7"/><path d="M6 21v-4h4"/></svg>翻转给对方</button>
+                </div>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>车间 · 按住说话<span>同一主界面</span></h3>
+            <ul>
+              <li>松手才出结果，压机、风枪的声音不会被当成说话。</li>
+              <li>噪声条实时显示环境多吵；太吵时提示“贴近点说”。</li>
+              <li>朗读音量自动开到最大，按钮加大。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <figure class="shot" data-od-id="shot-c">
+          <div class="shot-stage">
+            <div class="screen" data-od-id="screen-c">
+              <div class="flipstage">
+                <div class="flipcard">
+                  <p class="flip-tag">对方听 · 马来语</p>
+                  <p class="flip-dst" lang="ms">Asingkan produk cacat dulu, panggil penyelia datang tengok.</p>
+                  <p class="flip-alt" lang="en">Quarantine the defects first and call the supervisor over.</p>
+                </div>
+              </div>
+              <div class="flipstrip">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+                <span class="track" aria-hidden="true"><span></span></span>
+                <span>朗读中 · 麦克风暂停</span>
+                <button type="button">轻点翻回</button>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>翻转给对方看<span>整屏大字</span></h3>
+            <ul>
+              <li>译文整屏大字，180° 朝向对方。手机放桌上、递过去，对方都是正着看。</li>
+              <li>马来语大字，英语小字；在场有人说英语也看得到。</li>
+              <li>底部细条始终朝你：朗读进度、麦克风状态、轻点翻回。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+      </div>
+    </section>
+
+    <section id="utility-screens" aria-labelledby="util-h" data-od-id="utility-screens">
+      <div class="sec-head">
+        <h2 id="util-h">实用件：现场真会用到的四块</h2>
+        <p>断网不慌、没网能说、谈过的找得回、第一次打开就会填。</p>
+      </div>
+      <div class="shots">
+
+        <figure class="shot" data-od-id="shot-d">
+          <div class="shot-stage">
+            <div class="screen" data-od-id="screen-d" data-scene="office" data-state="offline">
+              <div class="statusbar"><span class="num">9:41</span><span class="right"><svg viewBox="0 0 17 11" class="sb-sig" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="0.6"/><rect x="4" y="5" width="3" height="6" rx="0.6"/><rect x="8" y="3" width="3" height="8" rx="0.6"/><rect x="12" y="0" width="3" height="11" rx="0.6"/></svg><svg viewBox="0 0 17 11" aria-hidden="true"><path d="M8.5 1.5C5.5 1.5 2.7 2.6 0.5 4.6L2 6.1C3.8 4.5 6.1 3.6 8.5 3.6c2.4 0 4.7.9 6.5 2.5l1.5-1.5c-2.2-2-5-3.1-8-3.1zM3.5 7.6 5 9.1c1-.9 2.2-1.4 3.5-1.4 1.3 0 2.5.5 3.5 1.4l1.5-1.5c-1.4-1.3-3.1-2-5-2-1.9 0-3.6.7-5 2zM6.5 10.6l2 2 2-2c-.5-.5-1.2-.8-2-.8s-1.5.3-2 .8z"/></svg><svg class="battery sb-bat" viewBox="0 0 25 11" aria-hidden="true"><rect class="o" x="0.5" y="0.5" width="21" height="10" rx="2.5"/><rect class="f" x="22" y="3.5" width="1.5" height="4" rx="0.4"/><rect x="2" y="2" width="18" height="7" rx="1.4"/></svg></span></div>
+              <div class="appbar">
+                <span class="brand">译口袋</span>
+                <nav class="appnav" aria-label="页面">
+                  <button class="iconbtn" type="button" aria-label="常用语"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+                  <button class="iconbtn" type="button" aria-label="对话记录"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+                  <button class="iconbtn" type="button" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+                </nav>
+              </div>
+              <div class="scenes" role="group" aria-label="场景">
+                <button class="scene" type="button" aria-pressed="true">办公室</button>
+                <button class="scene" type="button" aria-pressed="false">车间</button>
+              </div>
+              <p class="statline"><span class="dot" aria-hidden="true"></span><span class="txt">网络不稳 · 连接中断</span></p>
+              <div class="convo">
+                <article class="msg">
+                  <p class="msg-tag"><span class="who">对方说</span><span>马来语</span></p>
+                  <p class="msg-src">Batch ini banyak burr, boleh check balik?</p>
+                  <p class="msg-dst">这批毛刺很多，能再检查一下吗？</p>
+                </article>
+              </div>
+              <div class="offline" role="alert">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 2.5 20h19z"/><path d="M12 10v5"/><path d="M12 18h.01"/></svg>
+                <p><strong>连不上后端，正在重连</strong>第 <span class="num">2</span> 次重试，<span class="num">4</span> 秒后。已翻好的内容留在屏幕上。</p>
+                <button type="button">立即重试</button>
+                <p class="still">常用语已缓存在手机，照样能播。</p>
+              </div>
+              <div class="dock">
+                <div class="bigwrap">
+                  <button class="bigbtn" type="button" aria-label="未连接">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+                    <span class="cap lab-office">没连上</span>
+                  </button>
+                </div>
+                <div class="subrow">
+                  <button class="subbtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>常用语</button>
+                  <button class="subbtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.7"/><path d="M18 3v4h-4"/><path d="M20 12a8 8 0 0 1-13.7 5.7"/><path d="M6 21v-4h4"/></svg>翻转给对方</button>
+                </div>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>断网、重连<span>出错时</span></h3>
+            <ul>
+              <li>已翻译的内容留在屏幕上，不清空。</li>
+              <li>自动重连；三次不成给“立即重试”，不让人干等。</li>
+              <li>直接提示常用语还能用。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <figure class="shot" data-od-id="shot-e">
+          <div class="shot-stage">
+            <div class="screen" data-od-id="screen-e">
+              <div class="statusbar"><span class="num">9:41</span><span class="right"><svg viewBox="0 0 17 11" class="sb-sig" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="0.6"/><rect x="4" y="5" width="3" height="6" rx="0.6"/><rect x="8" y="3" width="3" height="8" rx="0.6"/><rect x="12" y="0" width="3" height="11" rx="0.6"/></svg><svg viewBox="0 0 17 11" aria-hidden="true"><path d="M8.5 1.5C5.5 1.5 2.7 2.6 0.5 4.6L2 6.1C3.8 4.5 6.1 3.6 8.5 3.6c2.4 0 4.7.9 6.5 2.5l1.5-1.5c-2.2-2-5-3.1-8-3.1zM3.5 7.6 5 9.1c1-.9 2.2-1.4 3.5-1.4 1.3 0 2.5.5 3.5 1.4l1.5-1.5c-1.4-1.3-3.1-2-5-2-1.9 0-3.6.7-5 2zM6.5 10.6l2 2 2-2c-.5-.5-1.2-.8-2-.8s-1.5.3-2 .8z"/></svg><svg class="battery sb-bat" viewBox="0 0 25 11" aria-hidden="true"><rect class="o" x="0.5" y="0.5" width="21" height="10" rx="2.5"/><rect class="f" x="22" y="3.5" width="1.5" height="4" rx="0.4"/><rect x="2" y="2" width="18" height="7" rx="1.4"/></svg></span></div>
+              <div class="pagehead">
+                <button class="iconbtn" type="button" aria-label="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+                <h2>常用语</h2>
+                <button class="textbtn" type="button">编辑</button>
+              </div>
+              <div class="scenes" role="group" aria-label="对方听的语言">
+                <button class="scene" type="button" aria-pressed="true">马来语</button>
+                <button class="scene" type="button" aria-pressed="false">英语</button>
+              </div>
+              <div class="pagebody">
+                <p class="hint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>4 句已缓存在手机，没网也能播</p>
+                <p class="group">验货时</p>
+                <div class="rowcard"><div><div class="t">这个不行，需要重做。</div><div class="s" lang="ms">Ini tak boleh, kena buat semula.</div></div><button class="rowbtn" type="button" aria-label="朗读：这个不行，需要重做"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg></button></div>
+                <div class="rowcard"><div><div class="t">麻烦在这里签字。</div><div class="s" lang="ms">Tolong tandatangan di sini.</div></div><button class="rowbtn" type="button" aria-label="朗读：麻烦在这里签字"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg></button></div>
+                <p class="group">安排</p>
+                <div class="rowcard"><div><div class="t">明天早上九点开会。</div><div class="s" lang="ms">Mesyuarat esok pukul 9 pagi.</div></div><button class="rowbtn" type="button" aria-label="朗读：明天早上九点开会"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg></button></div>
+                <div class="rowcard"><div><div class="t">请等一下，我确认一下。</div><div class="s" lang="ms">Tunggu sebentar, saya semak dulu.</div></div><button class="rowbtn" type="button" aria-label="朗读：请等一下，我确认一下"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z"/></svg></button></div>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>常用语<span>没网也能说</span></h3>
+            <ul>
+              <li>高频句先存好，点一下就朗读，不用开口。</li>
+              <li>音频缓存在手机，车间角落信号差也能放。</li>
+              <li>自己加、自己改，按马来语和英语分开。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <figure class="shot" data-od-id="shot-f">
+          <div class="shot-stage">
+            <div class="screen" data-od-id="screen-f">
+              <div class="statusbar"><span class="num">9:41</span><span class="right"><svg viewBox="0 0 17 11" class="sb-sig" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="0.6"/><rect x="4" y="5" width="3" height="6" rx="0.6"/><rect x="8" y="3" width="3" height="8" rx="0.6"/><rect x="12" y="0" width="3" height="11" rx="0.6"/></svg><svg viewBox="0 0 17 11" aria-hidden="true"><path d="M8.5 1.5C5.5 1.5 2.7 2.6 0.5 4.6L2 6.1C3.8 4.5 6.1 3.6 8.5 3.6c2.4 0 4.7.9 6.5 2.5l1.5-1.5c-2.2-2-5-3.1-8-3.1zM3.5 7.6 5 9.1c1-.9 2.2-1.4 3.5-1.4 1.3 0 2.5.5 3.5 1.4l1.5-1.5c-1.4-1.3-3.1-2-5-2-1.9 0-3.6.7-5 2zM6.5 10.6l2 2 2-2c-.5-.5-1.2-.8-2-.8s-1.5.3-2 .8z"/></svg><svg class="battery sb-bat" viewBox="0 0 25 11" aria-hidden="true"><rect class="o" x="0.5" y="0.5" width="21" height="10" rx="2.5"/><rect class="f" x="22" y="3.5" width="1.5" height="4" rx="0.4"/><rect x="2" y="2" width="18" height="7" rx="1.4"/></svg></span></div>
+              <div class="pagehead">
+                <button class="iconbtn" type="button" aria-label="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+                <h2>对话记录</h2>
+                <button class="textbtn" type="button">导出</button>
+              </div>
+              <div class="pagebody">
+                <div class="search">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                  <label class="sr-only" for="q">搜索记录</label>
+                  <input id="q" type="search" placeholder="搜说过的词">
+                </div>
+                <div class="switchrow">
+                  <label for="incog"><input type="checkbox" id="incog">无痕：不保存后面的对话</label>
+                  <button class="textbtn" type="button">清空</button>
+                </div>
+                <p class="group">今天 · <span class="num">11</span> 月 <span class="num">30</span> 日</p>
+                <div class="rowcard noact"><div><time class="num" datetime="14:08">14:08</time><div class="t">这台机器有时卡料，然后产品就不良了。</div><div class="s" lang="ms">Mesin ini kadang-kadang jam, lepas tu produk jadi cacat.</div></div></div>
+                <div class="rowcard noact"><div><time class="num" datetime="14:05">14:05</time><div class="t" lang="ms">Asingkan produk cacat dulu, panggil penyelia datang tengok.</div><div class="s">不良品先隔离，叫领班来看。</div></div></div>
+                <div class="rowcard noact"><div><time class="num" datetime="14:02">14:02</time><div class="t">这批毛刺很多，能再检查一下吗？</div><div class="s" lang="ms">Batch ini banyak burr, boleh check balik?</div></div></div>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>对话记录<span>只存在手机</span></h3>
+            <ul>
+              <li>按天排列，可搜索，一键导出纯文本发给同事。</li>
+              <li>“无痕”打开后，后面的对话不留记录。</li>
+              <li>不上传、不经过第三方，谈质量和成本也放心。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <figure class="shot" data-od-id="shot-g">
+          <div class="shot-stage">
+            <div class="screen" data-od-id="screen-g">
+              <div class="statusbar"><span class="num">9:41</span><span class="right"><svg viewBox="0 0 17 11" class="sb-sig" aria-hidden="true"><rect x="0" y="7" width="3" height="4" rx="0.6"/><rect x="4" y="5" width="3" height="6" rx="0.6"/><rect x="8" y="3" width="3" height="8" rx="0.6"/><rect x="12" y="0" width="3" height="11" rx="0.6"/></svg><svg viewBox="0 0 17 11" aria-hidden="true"><path d="M8.5 1.5C5.5 1.5 2.7 2.6 0.5 4.6L2 6.1C3.8 4.5 6.1 3.6 8.5 3.6c2.4 0 4.7.9 6.5 2.5l1.5-1.5c-2.2-2-5-3.1-8-3.1zM3.5 7.6 5 9.1c1-.9 2.2-1.4 3.5-1.4 1.3 0 2.5.5 3.5 1.4l1.5-1.5c-1.4-1.3-3.1-2-5-2-1.9 0-3.6.7-5 2zM6.5 10.6l2 2 2-2c-.5-.5-1.2-.8-2-.8s-1.5.3-2 .8z"/></svg><svg class="battery sb-bat" viewBox="0 0 25 11" aria-hidden="true"><rect class="o" x="0.5" y="0.5" width="21" height="10" rx="2.5"/><rect class="f" x="22" y="3.5" width="1.5" height="4" rx="0.4"/><rect x="2" y="2" width="18" height="7" rx="1.4"/></svg></span></div>
+              <div class="pagebody">
+                <div class="intro">
+                  <h2>连上公司的翻译后端</h2>
+                  <p>只此一次。地址和 Key 只存在这台手机的钥匙串里，不进安装包。</p>
+                </div>
+                <label class="field">
+                  <span>后端地址</span>
+                  <input type="url" value="https://livetranslatepro.szfreeusers.com" aria-describedby="g-hint">
+                  <small id="g-hint">交接记录里确认可用的入口；新域名对 Key 返回 403，暂不使用。</small>
+                </label>
+                <label class="field">
+                  <span>手机专用 Key</span>
+                  <input type="password" autocomplete="off" aria-describedby="k-hint" placeholder="在电脑端管理页新建">
+                  <small id="k-hint">只给识别、翻译、朗读三项权限。不要用 MY-002，它带升级、重启的高权限。</small>
+                </label>
+                <label class="field">
+                  <span>设备名</span>
+                  <input type="text" value="老爹的 iPhone">
+                </label>
+                <button class="primary" type="button">保存并测试</button>
+              </div>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <figcaption>
+            <h3>首次启动<span>只填一次</span></h3>
+            <ul>
+              <li>填后端地址和手机专用 Key，Key 存系统钥匙串。</li>
+              <li>“保存并测试”通不过不放过，当场告诉你哪一项不对。</li>
+              <li>照交接记录办：手机 Key 不带升级、重启、改模型权限。</li>
+            </ul>
+          </figcaption>
+        </figure>
+
+        <div class="spec" data-od-id="spec-states">
+          <h3>主界面的五个状态<span>一眼看清现在在干嘛</span></h3>
+          <ul class="states">
+            <li><span class="sd" aria-hidden="true"></span><span><strong>聆听中</strong>已连接，在等有人说话</span><span class="btn-lab">按钮：点一下停</span></li>
+            <li><span class="sd" aria-hidden="true"></span><span><strong>在听</strong>对方在说…，或你在说…</span><span class="btn-lab">按钮：在听</span></li>
+            <li><span class="sd dim" aria-hidden="true"></span><span><strong>识别中</strong>这句说完了，等出字</span><span class="btn-lab">按钮：识别中</span></li>
+            <li><span class="sd" aria-hidden="true"></span><span><strong>朗读中</strong>麦克风暂停，读完自动继续</span><span class="btn-lab">按钮改描边：朗读中</span></li>
+            <li><span class="sd off" aria-hidden="true"></span><span><strong>没连上</strong>连不上后端，正在重连</span><span class="btn-lab">按钮变灰：没连上</span></li>
+          </ul>
+        </div>
+
+        <div class="spec" data-od-id="spec-tokens">
+          <h3>颜色与字号<span>取自现有图标</span></h3>
+          <div class="swatches">
+            <div><i style="background: var(--accent)" aria-hidden="true"></i><span>强调 · 青绿<br><span class="num">#78D8D0</span></span></div>
+            <div><i style="background: var(--s-bg)" aria-hidden="true"></i><span>屏幕底<br><span class="num">#0E1730</span></span></div>
+            <div><i style="background: var(--s-surface)" aria-hidden="true"></i><span>卡片<br><span class="num">#17224A</span></span></div>
+            <div><i style="background: var(--s-fg)" aria-hidden="true"></i><span>字<br><span class="num">#EAF0FA</span></span></div>
+            <div><i style="background: var(--s-muted)" aria-hidden="true"></i><span>次要字<br><span class="num">#A3B0CC</span></span></div>
+            <div><i style="background: var(--warn)" aria-hidden="true"></i><span>噪声高<br><span class="num">#F5B942</span></span></div>
+            <div><i style="background: var(--danger)" aria-hidden="true"></i><span>出错<br><span class="num">#FF8A80</span></span></div>
+            <div><i style="background: var(--b-bg)" aria-hidden="true"></i><span>图纸底<br><span class="num">#F4F2EC</span></span></div>
+          </div>
+          <p class="type">页名与标题用宋体，<span class="num">20 / 24 / 28px</span>；译文大字 <span class="num">26px</span> 加粗，整屏大字 <span class="num">38px</span>；正文 <span class="num">15px</span>，辅助 <span class="num">13px</span>；数字用等宽字体。</p>
+        </div>
+
+      </div>
+    </section>
+
+    <section id="compare" aria-labelledby="cmp-h" data-od-id="compare">
+      <div class="sec-head">
+        <h2 id="cmp-h">和谷歌翻译比，以及几件待定事我的定法</h2>
+        <p>左边是实话实说的对比；右边是交接记录第 7 节留的“还没定的事”。</p>
+      </div>
+      <div class="two-col">
+        <table>
+          <caption class="sr-only">译口袋与谷歌翻译的差别</caption>
+          <thead>
+            <tr><th scope="col">比什么</th><th scope="col">谷歌翻译</th><th scope="col">译口袋</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">厂里的术语和叫法</th><td>不知道，按通用词翻</td><td>自动套用电脑端维护的术语库</td></tr>
+            <tr><th scope="row">一句话给几种语言</th><td>对话模式一次两种</td><td>说中文，英语和马来语同时出</td></tr>
+            <tr><th scope="row">对方的语言</th><td>要先选好语言对</td><td>自动认，朗读跟着对方走</td></tr>
+            <tr><th scope="row">谈话内容</th><td>经过第三方服务器</td><td>只经过公司自己的后端</td></tr>
+            <tr><th scope="row">识别、翻译模型</th><td>谷歌自用，换不了</td><td>自己选、自己调</td></tr>
+            <tr><th scope="row">通用识别和翻译质量</th><td>强</td><td class="weak">未实测，不保证</td></tr>
+            <tr><th scope="row">离线识别、拍照翻译</th><td>有</td><td class="weak">第一版没有</td></tr>
+          </tbody>
+        </table>
+
+        <div>
+          <div class="panel" data-od-id="decisions">
+            <h3>待定的事，我的定法</h3>
+            <dl>
+              <dt>按住说话，还是一直开着</dt>
+              <dd>不用选。办公室场景连续听，车间场景按住说话。</dd>
+              <dt>目标语言、播报组合</dt>
+              <dd>自动认语言；对方语言自动跟随，可手动改；另一种语言小字显示。</dd>
+              <dt>要不要历史记录、术语库</dt>
+              <dd>历史做，只存手机。术语库手机只读，维护在电脑端。</dd>
+              <dt>分发方式</dt>
+              <dd>功能定稿后再定。先在你那台越狱机上直装验证。</dd>
+              <dt>要不要后台音频</dt>
+              <dd>第一版亮屏用，翻译时屏幕常亮。</dd>
+            </dl>
+          </div>
+          <div class="panel" data-od-id="not-doing">
+            <h3>第一版不做</h3>
+            <ul>
+              <li>打电话、微信通话时翻译。照交接记录，走 CallCaption 插件那条线。</li>
+              <li>锁屏、放口袋里继续听。</li>
+              <li>在手机上增删术语。</li>
+              <li>多人各拿一台手机同听。后端要加“房间”接口，留到以后。</li>
+              <li>朗读时对方一开口就打断。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <p class="gate" data-od-id="gate"><strong>继续投入的门槛：</strong>和谷歌翻译同场比，同样的 20 句车间和办公室真实话，看出字速度、术语对不对、马来同事听不听得懂。三项赢两项，才往下做。</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>这是效果图，不是能装的东西。屏幕按 <span class="num">390×844</span> 画，颜色取自现有图标。功能设计是思齐的建议，最终由老爹定。</p>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var W = 390, H = 844;
+  function fit() {
+    var stages = document.querySelectorAll('.shot-stage');
+    for (var i = 0; i < stages.length; i++) {
+      var st = stages[i], sc = st.querySelector('.screen');
+      var s = Math.min(1, st.clientWidth / W);
+      sc.style.transform = s < 1 ? 'scale(' + s + ')' : '';
+      st.style.height = Math.round(H * s) + 'px';
+    }
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  var scr = document.getElementById('screen-a');
+  if (!scr) return;
+  var txt = scr.querySelector('.statline .txt');
+  var btn = document.getElementById('bigbtn-a');
+  var dyn = btn.querySelector('.lab-dyn');
+  var a = document.getElementById('demo-a');
+  var b = document.getElementById('demo-b');
+  var timers = [], running = false;
+
+  function status(extra) {
+    var st = scr.dataset.state;
+    if (st === 'hearing') { txt.textContent = extra; return; }
+    if (st === 'thinking') { txt.textContent = '识别中…'; return; }
+    if (st === 'speaking') { txt.textContent = '朗读中 · 麦克风暂停 · 对方听：马来语'; return; }
+    txt.textContent = scr.dataset.scene === 'shop' ? '车间 · 噪声高 · 按住说话' : '已连接 · 聆听中 · 对方听：马来语';
+  }
+  function idleLabel() {
+    dyn.textContent = scr.dataset.scene === 'shop' ? '按住说话' : '点一下停';
+  }
+  function finish() {
+    timers.forEach(clearTimeout);
+    timers = [];
+    running = false;
+    scr.dataset.run = '0';
+    scr.dataset.state = 'listening';
+    idleLabel();
+    status();
+  }
+  function step(ms, fn) { timers.push(setTimeout(fn, ms)); }
+  function pulse() {
+    btn.classList.remove('pulse');
+    void btn.offsetWidth;
+    btn.classList.add('pulse');
+  }
+
+  btn.addEventListener('click', function () {
+    if (running) { finish(); return; }
+    running = true;
+    scr.dataset.run = '1';
+    a.hidden = true;
+    b.hidden = true;
+    scr.dataset.state = 'hearing';
+    dyn.textContent = '在听';
+    status('在听：对方在说…');
+    pulse();
+    step(1100, function () { a.hidden = false; status('在听：你在说…'); });
+    step(2400, function () { scr.dataset.state = 'thinking'; dyn.textContent = '识别中'; status(); });
+    step(2900, function () { b.hidden = false; scr.dataset.state = 'speaking'; dyn.textContent = '朗读中'; status(); });
+    step(5400, finish);
+  });
+
+  var sceneBtns = scr.querySelectorAll('[data-scene-btn]');
+  function pickScene(e) {
+    scr.dataset.scene = e.currentTarget.dataset.sceneBtn;
+    for (var j = 0; j < sceneBtns.length; j++) {
+      sceneBtns[j].setAttribute('aria-pressed', sceneBtns[j] === e.currentTarget ? 'true' : 'false');
+    }
+    finish();
+  }
+  for (var i = 0; i < sceneBtns.length; i++) { sceneBtns[i].addEventListener('click', pickScene); }
+
+  a.hidden = true;
+  b.hidden = true;
+  finish();
+})();
+</script>
+</body>
+</html>
+</main>
+</div>
+</body>
+</html>

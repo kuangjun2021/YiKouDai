@@ -1,0 +1,61 @@
+name: YiKouDai
+options:
+  bundleIdPrefix: com.laoda
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ARCHS: arm64
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_BITCODE: "NO"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: "NO"
+    GCC_TREAT_WARNINGS_AS_ERRORS: "NO"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  YiKouDai:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    scheme: {}
+    info:
+      path: YiKouDai/Info.plist
+      properties:
+        CFBundleDisplayName: 译口袋
+        CFBundleName: YiKouDai
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: 译口袋需要用麦克风采集你说的话，送去公司的翻译服务器识别。
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIRequiresFullScreen: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        ITSAppUsesNonExemptEncryption: false
+    entitlements:
+      path: YiKouDai/YiKouDai.entitlements
+      properties:
+        application-identifier: com.laoda.yikoudai
+        keychain-access-groups:
+          - com.laoda.yikoudai
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.laoda.yikoudai

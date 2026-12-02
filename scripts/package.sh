@@ -1,0 +1,72 @@
+#!/bin/bash
+# 把 xcodebuild 产出的 .app 打成越狱机能直接装的 deb（rootless，装到 /var/jb/Applications）
+# 用法：scripts/package.sh [版本号]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="${1:-0.1.0}"
+APP="$ROOT/build/Build/Products/Release-iphoneos/YiKouDai.app"
+APP_ID="com.laoda.yikoudai"
+ENT="$ROOT/app/YiKouDai/YiKouDai.entitlements"
+OUT="$ROOT/out"
+PKG="$ROOT/build/pkg"
+
+if [ ! -d "$APP" ]; then
+  echo "找不到 $APP，先用 xcodebuild 编出 Release 包" >&2
+  exit 1
+fi
+if [ ! -f "$ENT" ]; then
+  echo "找不到 $ENT，先在 app 目录跑 xcodegen generate" >&2
+  exit 1
+fi
+
+echo "== 伪签名 =="
+ldid -S"$ENT" "$APP/YiKouDai"
+
+echo "== 组装 deb =="
+rm -rf "$PKG"
+mkdir -p "$PKG/DEBIAN" "$PKG/var/jb/Applications" "$OUT"
+cp -R "$APP" "$PKG/var/jb/Applications/YiKouDai.app"
+chmod 0755 "$PKG/var/jb/Applications/YiKouDai.app/YiKouDai"
+find "$PKG/var/jb/Applications/YiKouDai.app" -name "*.plist" -exec chmod 0644 {} \;
+# 云端构建机产出的文件时间是乱的，统一一下
+find "$PKG" -exec touch -t 202001010000.00 {} \;
+
+cat > "$PKG/DEBIAN/control" <<EOF
+Package: $APP_ID
+Name: 译口袋
+Version: $VERSION
+Architecture: iphoneos-arm64
+Description: 口袋翻译机：按键说话，手机只做桥梁。
+Maintainer: laoda
+Section: Applications
+EOF
+chmod 0644 "$PKG/DEBIAN/control"
+
+cat > "$PKG/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+# 装完让桌面出现图标
+JB=/var/jb
+UICACHE="$JB/usr/bin/uicache"
+[ -x "$UICACHE" ] || UICACHE=uicache
+"$UICACHE" -p "$JB/Applications/YiKouDai.app" || true
+exit 0
+EOF
+
+cat > "$PKG/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+# 卸载后清掉桌面图标
+JB=/var/jb
+UICACHE="$JB/usr/bin/uicache"
+[ -x "$UICACHE" ] || UICACHE=uicache
+"$UICACHE" -p "$JB/Applications/YiKouDai.app" 2>/dev/null || "$UICACHE" -u 2>/dev/null || true
+exit 0
+EOF
+chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
+
+NAME="$OUT/${APP_ID}_${VERSION}_iphoneos-arm64.deb"
+rm -f "$OUT"/*.deb
+dpkg-deb -b "$PKG" "$NAME" >/dev/null
+echo "包：$NAME"
+echo "大小：$(stat -f%z "$NAME") 字节"
+shasum -a 256 "$NAME"

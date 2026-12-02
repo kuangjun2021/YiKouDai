@@ -1,0 +1,508 @@
+import Foundation
+import AVFoundation
+import MediaPlayer
+
+/// 状态机：按键 → 听谁 → 识别 → 翻译 → 朗读 → 待命。所有状态都在主线程改
+final class Engine: NSObject, AVAudioPlayerDelegate {
+    static let shared = Engine()
+
+    enum State: String {
+        case idle = "待命"
+        case listeningMe = "在听我说"
+        case listeningThem = "在听对方说"
+        case transcribing = "识别中"
+        case translating = "翻译中"
+        case speaking = "朗读中"
+    }
+
+    enum Who { case me, them }
+    enum Key { case me, them, aux }
+
+    final class Turn {
+        let who: Who
+        var source = ""
+        var text = ""
+        var translations: [String: String] = [:]
+        var spokenLang = ""
+        init(who: Who) { self.who = who }
+    }
+
+    private(set) var state: State = .idle
+    private(set) var turns: [Turn] = []
+    private(set) var logs: [String] = []
+
+    var onStateChange: ((State) -> Void)?
+    var onLevel: ((Float) -> Void)?
+    var onLog: (() -> Void)?
+
+    private var current: Turn?
+    private var asr: AsrSession?
+    private var speaker: AVAudioPlayer?
+    private var announcer: AVAudioPlayer?
+    private var lastAudio: Data?
+    private var lastTheirLanguage = "ms"
+    private var lastEvent: [Key: Double] = [:]
+    private var lastPress: [Key: Double] = [:]
+    private var pendingWork: DispatchWorkItem?
+    private var idleWork: DispatchWorkItem?
+    private var speakGuard: DispatchWorkItem?
+    private var heardSpeech = false
+    private var started = false
+
+    private override init() { super.init() }
+
+    // MARK: - 启动
+
+    func start() {
+        guard !started else { return }
+        started = true
+        applySession()
+        Capture.requestMicPermission { [weak self] granted in
+            guard let self = self, !granted else { return }
+            self.log("麦克风权限没开：设置 → 隐私与安全性 → 麦克风 → 译口袋")
+        }
+        registerKeys()
+        publishNowPlaying()
+
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self = self else { return }
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            if self.state != .idle {
+                self.abort(tone: false)
+                self.log("被打断了（来电之类），回到待命")
+            }
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.log("音频设备变了：" + Capture.inputDescription())
+        }
+        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.applySession()
+            SoundBoard.shared.startKeepingAlive()
+        }
+        log("已启动。输入：" + Capture.inputDescription())
+    }
+
+    /// 设置改了以后重新配一遍音频会话
+    func applySession() {
+        Capture.setupSession(useBluetoothMic: Settings.shared.model.useBluetoothMic)
+        SoundBoard.shared.startKeepingAlive()
+    }
+
+    private func registerKeys() {
+        let center = MPRemoteCommandCenter.shared()
+        func bind(_ command: MPRemoteCommand, _ key: Key) {
+            command.addTarget { [weak self] _ in
+                DispatchQueue.main.async { self?.keyPressed(key) }
+                return .success
+            }
+        }
+        // 耳机或遥控器上的播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 辅助键
+        bind(center.togglePlayPauseCommand, .me)
+        bind(center.playCommand, .me)
+        bind(center.pauseCommand, .me)
+        bind(center.nextTrackCommand, .them)
+        bind(center.previousTrackCommand, .aux)
+    }
+
+    /// 让系统把这个 App 当成“正在放音乐的 App”，锁屏后耳机的媒体键才会送到这里
+    private func publishNowPlaying() {
+        let info: [String: Any] = [
+            MPMediaItemPropertyTitle: "译口袋",
+            MPMediaItemPropertyArtist: "播放/暂停 我说 · 下一曲 对方说",
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+        ]
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = .playing
+    }
+
+    // MARK: - 按键
+
+    func keyPressed(_ key: Key) {
+        let now = Date().timeIntervalSince1970
+        // 同一下键系统偶尔会连发两次（比如“播放”和“播放/暂停”各来一次），吞掉
+        if let last = lastEvent[key], now - last < 0.12 { return }
+        lastEvent[key] = now
+
+        // 朗读中按任意键：先停朗读
+        if state == .speaking { stopSpeaking(); return }
+
+        // 0.35 秒内连按两下：取消
+        if let last = lastPress[key], now - last < 0.35 {
+            lastPress[key] = 0
+            pendingWork?.cancel()
+            doublePressed(key)
+            return
+        }
+        lastPress[key] = now
+
+        switch state {
+        case .idle where key == .aux:
+            // 待命时辅助键要等一下，看是不是想连按两下切换对方语言
+            scheduleSingle(key)
+        case .idle, .transcribing, .translating:
+            singlePressed(key)
+        default:
+            // 正在听：等 0.35 秒，分清“说完了”和“取消”
+            scheduleSingle(key)
+        }
+    }
+
+    private func scheduleSingle(_ key: Key) {
+        pendingWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.singlePressed(key) }
+        pendingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func singlePressed(_ key: Key) {
+        switch state {
+        case .idle:
+            if key == .aux { replayLast() } else { beginTurn(key == .them ? .them : .me, auto: false) }
+        case .listeningMe, .listeningThem:
+            finishListening()
+        case .transcribing, .translating:
+            abort(tone: .cancelled)
+        case .speaking:
+            break
+        }
+    }
+
+    private func doublePressed(_ key: Key) {
+        switch state {
+        case .listeningMe, .listeningThem, .transcribing, .translating:
+            abort(tone: .cancelled)
+        case .idle:
+            if key == .aux { cycleTheirLanguage() }
+        case .speaking:
+            break
+        }
+    }
+
+    // MARK: - 一个回合
+
+    private func beginTurn(_ who: Who, auto: Bool) {
+        guard state == .idle else { return }
+        guard Settings.shared.isConfigured else {
+            log("还没填 Key，先到设置里填")
+            SoundBoard.shared.play(.error)
+            return
+        }
+        heardSpeech = false
+        let listening: State = who == .me ? State.listeningMe : State.listeningThem
+        let turn = Turn(who: who)
+        current = turn
+        turns.append(turn)
+        if turns.count > 50 { turns.removeFirst(turns.count - 50) }
+        setState(listening)
+        log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
+
+        // 先放提示音，放完再开麦，免得把提示音录进去
+        SoundBoard.shared.play(who == .me ? .startMe : .startThem) { [weak self] in
+            guard let self = self, self.current === turn, self.state == listening else { return }
+            self.openMic(who, turn: turn)
+        }
+
+        // 多久没人说话就取消
+        let limit = auto ? 5.0 : max(3.0, Settings.shared.model.idleTimeout)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.current === turn, !self.heardSpeech else { return }
+            self.abort(tone: auto ? nil : .error)
+            if !auto { self.log("\(Int(limit)) 秒没人说话，取消了") }
+        }
+        idleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
+    }
+
+    private func openMic(_ who: Who, turn: Turn) {
+        let settings = Settings.shared.model
+        let channel = who == .me ? settings.myChannel : settings.theirChannel
+        let session = AsrSession()
+        asr = session
+        session.start { [weak self, weak session] result in
+            DispatchQueue.main.async {
+                guard let self = self, let session = session, self.asr === session else { return }
+                self.handleResult(result)
+            }
+        }
+        do {
+            try Capture.shared.start(
+                channel: channel,
+                onPacket: { data in session.sendAudio(data) },
+                onLevel: { [weak self] level in DispatchQueue.main.async { self?.feed(level) } })
+        } catch {
+            log("录音启动失败：\(error.localizedDescription)")
+            abort(tone: .error)
+            return
+        }
+        log("听第 \(channel + 1) 个声道。输入：" + Capture.inputDescription())
+    }
+
+    private func feed(_ level: Float) {
+        onLevel?(level)
+        if !heardSpeech && level > Settings.shared.model.speechThreshold { heardSpeech = true }
+    }
+
+    /// 说完了：停录音，等识别结果
+    private func finishListening() {
+        idleWork?.cancel()
+        Capture.shared.stop()
+        guard let session = asr else { abort(tone: .error); return }
+        setState(.transcribing)
+        SoundBoard.shared.play(.received)
+        session.finish()
+    }
+
+    private func handleResult(_ result: Result<Transcription, Error>) {
+        switch result {
+        case .failure(let error):
+            log("识别失败：\(error.localizedDescription)")
+            abort(tone: .error)
+        case .success(let transcription):
+            guard let turn = current else { return }
+            guard state == .listeningMe || state == .listeningThem || state == .transcribing else { return }
+            idleWork?.cancel()
+            Capture.shared.stop()
+            let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                log("没听清")
+                abort(tone: .error)
+                return
+            }
+            turn.text = text
+            let detected = transcription.language.lowercased()
+            turn.source = ["zh", "en", "ms"].contains(detected) ? detected : (turn.who == .me ? "zh" : lastTheirLanguage)
+            if turn.who == .them && !detected.isEmpty && detected != "zh" { lastTheirLanguage = detected }
+            log("听到（\(Self.langName(turn.source))）：\(text)")
+            setState(.translating)
+            translate(turn)
+        }
+    }
+
+    private func translate(_ turn: Turn) {
+        let terms = Settings.shared.model.termsEnabled
+        let targets = turn.who == .me ? ["en", "ms"] : ["zh"]
+        Backend.shared.translate(text: turn.text, source: turn.source, targets: targets, terms: terms) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.state == .translating, self.current === turn else { return }
+                switch result {
+                case .failure(let error):
+                    self.log("翻译失败：\(error.localizedDescription)")
+                    self.abort(tone: .error)
+                case .success(let translations):
+                    turn.translations = translations
+                    self.speak(turn)
+                }
+            }
+        }
+    }
+
+    /// 我说的话读“对方语言”那一种；对方说的话读中文
+    private func speak(_ turn: Turn) {
+        let terms = Settings.shared.model.termsEnabled
+        let lang: String
+        let text: String
+        if turn.who == .me {
+            lang = targetLanguage()
+            text = turn.translations[lang] ?? turn.translations["ms"] ?? turn.translations["en"] ?? ""
+        } else {
+            lang = "zh"
+            text = turn.translations["zh"] ?? ""
+        }
+        guard !text.isEmpty else {
+            log("没有可读的译文")
+            setState(.idle)
+            return
+        }
+        turn.spokenLang = lang
+        setState(.speaking)
+        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: terms) { [weak self, weak turn] result in
+            DispatchQueue.main.async {
+                guard let self = self, let turn = turn, self.state == .speaking, self.current === turn else { return }
+                switch result {
+                case .failure(let error):
+                    self.log("朗读失败：\(error.localizedDescription)")
+                    self.setState(.idle)
+                case .success(let data):
+                    self.lastAudio = data
+                    self.play(data)
+                }
+            }
+        }
+    }
+
+    private func play(_ data: Data) {
+        guard let player = try? AVAudioPlayer(data: data) else {
+            log("朗读的声音放不出来")
+            setState(.idle)
+            return
+        }
+        player.delegate = self
+        player.prepareToPlay()
+        player.play()
+        speaker = player
+        // 兜底：按字节粗估时长，再留 8 秒，到点还没放完就强制回待命
+        let limit = Double(data.count) / 32000.0 + 8.0
+        let work = DispatchWorkItem { [weak self, weak player] in
+            guard let self = self, let player = player, self.speaker === player, self.state == .speaking else { return }
+            self.log("朗读没有正常结束，回到待命")
+            player.stop()
+            self.speaker = nil
+            self.setState(.idle)
+        }
+        speakGuard = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self, weak player] in
+            guard let self = self, let player = player, self.speaker === player, self.state == .speaking else { return }
+            self.speakGuard?.cancel()
+            self.speaker = nil
+            self.setState(.idle)
+            self.afterSpeaking()
+        }
+    }
+
+    /// 我说完、读完之后，自动接着听对方几秒
+    private func afterSpeaking() {
+        guard let turn = current, turn.who == .me, !turn.spokenLang.isEmpty,
+              Settings.shared.model.autoFollow else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self, self.state == .idle else { return }
+            self.beginTurn(.them, auto: true)
+        }
+    }
+
+    private func stopSpeaking() {
+        guard let player = speaker else { return }
+        speakGuard?.cancel()
+        player.stop()
+        speaker = nil
+        setState(.idle)
+    }
+
+    /// 这一回合不要了：停录音、停识别，回到待命。tone 传 nil 就不出声
+    private func abort(tone: SoundBoard.Tone?) {
+        idleWork?.cancel()
+        Capture.shared.stop()
+        asr?.cancel()
+        asr = nil
+        if let turn = current, turn.translations.isEmpty, turns.last === turn {
+            turns.removeLast()
+        }
+        setState(.idle)
+        if let tone = tone { SoundBoard.shared.play(tone) }
+    }
+
+    // MARK: - 辅助键
+
+    private func replayLast() {
+        guard state == .idle, let data = lastAudio else {
+            log("还没有可重读的句子")
+            return
+        }
+        setState(.speaking)
+        play(data)
+    }
+
+    private func cycleTheirLanguage() {
+        let order = ["auto", "ms", "en"]
+        let index = order.firstIndex(of: Settings.shared.model.theirLanguage) ?? 0
+        Settings.shared.model.theirLanguage = order[(index + 1) % order.count]
+        Settings.shared.save()
+        let lang = Settings.shared.model.theirLanguage
+        log("对方语言改为：\(Self.langName(lang))")
+        guard Settings.shared.isConfigured else { return }
+        let spoken: (text: String, lang: String)
+        switch lang {
+        case "ms": spoken = (text: "Bahasa Melayu", lang: "ms")
+        case "en": spoken = (text: "English", lang: "en")
+        default: spoken = (text: "自动跟随对方的语言", lang: "zh")
+        }
+        Backend.shared.tts(text: spoken.text, lang: spoken.lang, voice: Self.voice(for: spoken.lang),
+                           rate: Self.rate(for: spoken.lang), terms: false) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, case .success(let data) = result,
+                  let player = try? AVAudioPlayer(data: data) else { return }
+                self.announcer = player
+                player.prepareToPlay()
+                player.play()
+            }
+        }
+    }
+
+    // MARK: - 给页面看的
+
+    /// 最近一句话的原文和译文
+    func statusInfo() -> String {
+        var lines: [String] = []
+        if let turn = turns.last {
+            if turn.text.isEmpty {
+                lines.append(turn.who == .me ? "我：正在听…" : "对方：正在听…")
+            } else if turn.who == .me {
+                lines.append("我：\(turn.text)")
+                if let en = turn.translations["en"] { lines.append("英语  \(en)") }
+                if let ms = turn.translations["ms"] { lines.append("马来语  \(ms)") }
+            } else {
+                lines.append("对方（\(Self.langName(turn.source))）：\(turn.text)")
+                if let zh = turn.translations["zh"] { lines.append("中文  \(zh)") }
+            }
+        } else {
+            lines.append("还没开始。按耳机上的播放/暂停开始。")
+        }
+        let language = Self.langName(Settings.shared.model.theirLanguage)
+        lines.append("对方语言：\(language)")
+        return lines.joined(separator: "\n")
+    }
+
+    private func targetLanguage() -> String {
+        switch Settings.shared.model.theirLanguage {
+        case "ms": return "ms"
+        case "en": return "en"
+        default: return lastTheirLanguage
+        }
+    }
+
+    static func langName(_ code: String) -> String {
+        switch code {
+        case "zh": return "中文"
+        case "en": return "英语"
+        case "ms": return "马来语"
+        case "auto": return "自动跟随"
+        default: return code
+        }
+    }
+
+    private static func voice(for lang: String) -> String {
+        switch lang {
+        case "zh": return "huayan"
+        case "ms": return "idayu"
+        default: return "lessac"
+        }
+    }
+
+    private static func rate(for lang: String) -> Int {
+        lang == "ms" ? 80 : 100
+    }
+
+    private func setState(_ new: State) {
+        state = new
+        onStateChange?(new)
+    }
+
+    private func log(_ line: String) {
+        logs.append("[\(Self.clock.string(from: Date()))] \(line)")
+        if logs.count > 60 { logs.removeFirst(logs.count - 60) }
+        onLog?()
+    }
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+}
