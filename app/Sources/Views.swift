@@ -674,8 +674,8 @@ final class HelpController: UIViewController {
         stack.addArrangedSubview(section("耳机 / 遥控器", """
         · 双击耳机 = 我说；再双击 = 结束这一句。
         · 三击耳机 = 对方说；说完双击 = 结束。
-        · 单击耳机（播放/暂停）= 我说，备用。
-        · 双击/三击各管哪一侧，在 设置 → 耳机手势 里改。
+        · 双击/三击各管哪一侧，在 设置 → 耳机手势 里改；换了耳机就在那里“手势校准”。
+        · 单击和双击如果发同一个命令，会按双击处理。
         · 朗读中按任意键 = 停止朗读。
         · 戒指/多键遥控到货后，每个键各管一侧，不再靠双击/三击。
         """))
@@ -1022,50 +1022,125 @@ final class DisplayController: UIViewController {
 
 // MARK: - 耳机手势
 
-/// 单耳机键：双击/三击各管哪一侧，用户自己定
+/// 手指双击/三击各管哪一侧；带“手势校准”，让设置和耳机实际发的命令对得上
 final class GestureController: UIViewController {
     private let actions = ["me", "them", "none"]
     private let doubleControl = UISegmentedControl(items: ["我说", "对方说", "不响应"])
     private let tripleControl = UISegmentedControl(items: ["我说", "对方说", "不响应"])
-    private let singleControl = UISegmentedControl(items: ["我说", "对方说", "不响应"])
+    private let mappingLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let calibrationLabel = makeLabel("", size: 13, color: .ykMuted)
+    private var calibrationStep = 0
+    private var pendingDoubleCommand = ""
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "耳机手势"
         view.backgroundColor = .ykBg
         let model = Settings.shared.model
-        singleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureSingleAction) ?? 2)
         doubleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureDoubleAction) ?? 0)
         tripleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureTripleAction) ?? 1)
-        for control in [singleControl, doubleControl, tripleControl] {
+        for control in [doubleControl, tripleControl] {
             control.addTarget(self, action: #selector(changed), for: .valueChanged)
         }
 
         let stack = makeForm(in: view)
-        stack.addArrangedSubview(makeLabel("只有一个耳机键时，用不同手势区分“我说”和“对方说”。改完立即生效。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("只有一个耳机键时，用手指双击/三击区分“我说”和“对方说”。改完立即生效。", size: 14, color: .ykMuted))
         stack.addArrangedSubview(makeRow("双击耳机", doubleControl))
         stack.addArrangedSubview(makeRow("三击耳机", tripleControl))
-        stack.addArrangedSubview(makeRow("单击耳机", singleControl))
-        stack.addArrangedSubview(makeLabel("开始听以后，再按一个已启用的手势 = 结束这一句。\n双击/三击分别对应耳机发出的“下一曲/上一曲”；有的耳机不支持三击，以实际为准。\n戒指/多键遥控到货后，每个键各管一侧，不再依赖手势。", size: 13, color: .ykMuted))
-        let reset = makeButton("恢复默认（双击=我说，三击=对方说，单击=我说）", size: 15, weight: .medium, radius: 12, height: 44)
+        stack.addArrangedSubview(makeLabel("开始听以后，再按一个已启用的手势 = 结束这一句。\n单击和双击如果发的是同一个命令，会按双击处理。", size: 13, color: .ykMuted))
+
+        stack.addArrangedSubview(makeLabel("手机识别", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(mappingLabel)
+
+        stack.addArrangedSubview(makeLabel("手势校准", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("点“开始校准”，然后按提示双击、三击耳机；App 会记住耳机实际发的是哪个命令，设置页就按老爹的手指来。", size: 13, color: .ykMuted))
+        let calibrate = makeButton("开始校准", size: 16, weight: .medium, radius: 14, height: 46)
+        calibrate.addTarget(self, action: #selector(startCalibration), for: .touchUpInside)
+        stack.addArrangedSubview(calibrate)
+        stack.addArrangedSubview(calibrationLabel)
+
+        let reset = makeButton("恢复默认（双击=我说，三击=对方说）", size: 15, weight: .medium, radius: 12, height: 44)
         reset.addTarget(self, action: #selector(resetDefaults), for: .touchUpInside)
         stack.addArrangedSubview(reset)
+
+        updateMappingLabel()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        Engine.shared.cancelGestureCalibration()
+        calibrationStep = 0
     }
 
     @objc private func changed() {
         var model = Settings.shared.model
-        model.gestureSingleAction = actions[max(0, singleControl.selectedSegmentIndex)]
         model.gestureDoubleAction = actions[max(0, doubleControl.selectedSegmentIndex)]
         model.gestureTripleAction = actions[max(0, tripleControl.selectedSegmentIndex)]
         Settings.shared.model = model
         Settings.shared.save()
     }
 
+    private func updateMappingLabel() {
+        let model = Settings.shared.model
+        mappingLabel.text = "双击 = \(Self.commandName(model.commandForDouble))；三击 = \(Self.commandName(model.commandForTriple))"
+    }
+
+    private static func commandName(_ id: String) -> String {
+        switch id {
+        case "next": return "手机收到“下一曲”"
+        case "previous": return "手机收到“上一曲”"
+        default: return "手机收到“播放/暂停”"
+        }
+    }
+
+    @objc private func startCalibration() {
+        if Engine.shared.isDormant {
+            Engine.shared.wake()
+        }
+        calibrationStep = 0
+        pendingDoubleCommand = ""
+        calibrationLabel.text = "第 1 步：请双击耳机…"
+        Engine.shared.startGestureCalibration { [weak self] command in
+            self?.handleCalibration(command)
+        }
+    }
+
+    private func handleCalibration(_ command: String) {
+        if calibrationStep == 0 {
+            pendingDoubleCommand = command
+            calibrationStep = 1
+            calibrationLabel.text = "第 1 步已识别双击 = \(Self.commandName(command))；第 2 步：请三击耳机…"
+            return
+        }
+        Engine.shared.cancelGestureCalibration()
+        let triple = command
+        if pendingDoubleCommand == triple {
+            calibrationLabel.text = "双击和三击发的是同一个命令（\(Self.commandName(triple))），没法区分；请只用一种手势，或换支持三击的耳机。"
+            calibrationStep = 0
+            return
+        }
+        var model = Settings.shared.model
+        model.commandForDouble = pendingDoubleCommand
+        model.commandForTriple = triple
+        Settings.shared.model = model
+        Settings.shared.save()
+        calibrationStep = 0
+        updateMappingLabel()
+        calibrationLabel.text = "校准完成：双击 = \(Self.commandName(pendingDoubleCommand))；三击 = \(Self.commandName(triple))"
+    }
+
     @objc private func resetDefaults() {
-        singleControl.selectedSegmentIndex = 0
+        var model = Settings.shared.model
+        model.commandForDouble = "playPause"
+        model.commandForTriple = "next"
+        model.gestureDoubleAction = "me"
+        model.gestureTripleAction = "them"
+        Settings.shared.model = model
+        Settings.shared.save()
         doubleControl.selectedSegmentIndex = 0
         tripleControl.selectedSegmentIndex = 1
-        changed()
+        updateMappingLabel()
+        calibrationLabel.text = "已恢复默认：双击=我说，三击=对方说。"
     }
 }
 

@@ -20,7 +20,7 @@ final class Settings {
         // 我说完、读完之后要不要自动接着听对方；默认关，每次由人触发
         var autoFollow = false
         // 设置文件版本，用来把老的默认值迁移过来
-        var schemaVersion = 1
+        var schemaVersion = 3
         // 判断“有人开始说话了”的能量门限
         var speechThreshold: Float = 0.03
         // 按键后多久没人说话就取消（秒）
@@ -33,8 +33,11 @@ final class Settings {
         var voiceZh = "huayan"
         var voiceEn = "lessac"
         var voiceMs = "idayu"
-        // 单耳机键的手势各管哪一侧：me = 我说，them = 对方说，none = 不响应
-        var gestureSingleAction = "me"
+        // 手机把“手指双击 / 三击”识别成了哪个命令：playPause / next / previous
+        var commandForDouble = "playPause"
+        var commandForTriple = "next"
+        // 手指手势各管哪一侧：me = 我说，them = 对方说，none = 不响应
+        var gestureSingleAction = "none"   // 旧字段，只用于迁移
         var gestureDoubleAction = "me"
         var gestureTripleAction = "them"
         // 我方译文读哪种：auto 跟随对方上一句，或固定 ms / en
@@ -69,6 +72,8 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .gestureSingleAction) { gestureSingleAction = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .gestureDoubleAction) { gestureDoubleAction = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .gestureTripleAction) { gestureTripleAction = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .commandForDouble) { commandForDouble = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .commandForTriple) { commandForTriple = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .theirLanguage) { theirLanguage = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .speechRate) { speechRate = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }
@@ -91,9 +96,30 @@ final class Settings {
             model = Model()
         }
         // 0.3.0 起：不再自动跳对方，老配置里开着的也关掉一次
+        let startingVersion = model.schemaVersion
         if model.schemaVersion < 2 {
             model.autoFollow = false
             model.schemaVersion = 2
+            save()
+        }
+        // 0.5.9 起：双击/三击按“手指”分，不再按耳机命令分
+        // 0.5.8 的老配置是“单击命令 / 双击命令 / 三击命令”，映射到新的手指手势：
+        //   老单击(播放暂停) = i2 的双击 -> 新双击动作
+        //   老双击(下一曲)   = i2 的三击 -> 新三击动作
+        if model.schemaVersion < 3 {
+            if startingVersion >= 2 {
+                let oldSingle = model.gestureSingleAction
+                let oldDouble = model.gestureDoubleAction
+                model.gestureDoubleAction = oldSingle
+                model.gestureTripleAction = oldDouble
+            } else {
+                model.gestureDoubleAction = "me"
+                model.gestureTripleAction = "them"
+            }
+            model.commandForDouble = "playPause"
+            model.commandForTriple = "next"
+            model.gestureSingleAction = "none"
+            model.schemaVersion = 3
             save()
         }
     }

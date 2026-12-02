@@ -181,32 +181,61 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         // 老接口也打开：锁屏或后台时媒体键更稳
         UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
-        func bind(_ command: MPRemoteCommand, _ gesture: Gesture, _ name: String) {
+        func bind(_ command: MPRemoteCommand, _ commandID: String, _ name: String) {
             command.isEnabled = true
             command.addTarget { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.log("耳机键：收到\(name)")
-                    self?.gesturePressed(gesture)
+                    self?.handleRemoteCommand(commandID, name: name)
                 }
                 return .success
             }
         }
-        // 手势 → 我说 / 对方说 的映射在 设置 → 耳机手势 里选
-        bind(center.togglePlayPauseCommand, .single, "播放/暂停（单击）")
-        bind(center.playCommand, .single, "播放（单击）")
-        bind(center.pauseCommand, .single, "暂停（单击）")
-        bind(center.nextTrackCommand, .double, "下一曲（双击）")
-        bind(center.previousTrackCommand, .triple, "上一曲（三击）")
+        bind(center.togglePlayPauseCommand, "playPause", "播放/暂停")
+        bind(center.playCommand, "playPause", "播放")
+        bind(center.pauseCommand, "playPause", "暂停")
+        bind(center.nextTrackCommand, "next", "下一曲")
+        bind(center.previousTrackCommand, "previous", "上一曲")
     }
 
-    /// 耳机手势按设置映射到“我说 / 对方说 / 不响应”
-    private func gesturePressed(_ gesture: Gesture) {
+    // MARK: - 耳机手势 / 校准
+
+    private var calibrationHandler: ((String) -> Void)?
+    private(set) var isCalibrating = false
+
+    func startGestureCalibration(_ handler: @escaping (String) -> Void) {
+        calibrationHandler = handler
+        isCalibrating = true
+        log("手势校准：请按耳机…")
+    }
+
+    func cancelGestureCalibration() {
+        calibrationHandler = nil
+        isCalibrating = false
+    }
+
+    /// 耳机发来的命令 → 设置里校准的“手指手势” → 我说/对方说/不响应
+    private func handleRemoteCommand(_ commandID: String, name: String) {
+        if isCalibrating {
+            log("手势校准：收到 \(name)")
+            calibrationHandler?(commandID)
+            return
+        }
         let model = Settings.shared.model
+        let gesture: Gesture
+        if commandID == model.commandForDouble {
+            gesture = .double
+        } else if commandID == model.commandForTriple {
+            gesture = .triple
+        } else {
+            log("耳机键：\(name)（没有分配手势）")
+            return
+        }
         let action: String
         switch gesture {
-        case .single: action = model.gestureSingleAction
         case .double: action = model.gestureDoubleAction
         case .triple: action = model.gestureTripleAction
+        case .single: action = "none"
         }
         guard action != "none" else {
             log("耳机手势：\(gesture.label) → 不响应")
