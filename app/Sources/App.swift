@@ -22,7 +22,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        window.tintColor = UIColor(red: 0.47, green: 0.85, blue: 0.82, alpha: 1)
+        window.tintColor = .ykAccent
         window.rootViewController = RootController()
         window.makeKeyAndVisible()
         self.window = window

@@ -20,38 +20,54 @@ final class Capture {
 
     // MARK: - 音频会话
 
-    static func setupSession(useBluetoothMic: Bool) {
+    /// 配好声音怎么进、怎么出：出声走音箱，进声走“麦克风”页选的那个设备
+    static func setupSession() {
         let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .defaultToSpeaker]
-        // 用蓝牙耳机的麦就要打开通话通道；用插线的麦就不开，音箱的麦克风抢不走输入
-        if useBluetoothMic { options.insert(.allowBluetooth) }
         do {
-            try session.setCategory(.playAndRecord, mode: .default, options: options)
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.allowBluetoothA2DP, .allowBluetooth, .defaultToSpeaker])
         } catch {
-            try? session.setCategory(.playAndRecord, mode: .default, options: [])
+            try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         }
-        if !useBluetoothMic { preferWiredInput() }
+        if let picked = pickInput(from: inputOptions()) {
+            try? session.setPreferredInput(picked)
+        }
         try? session.setActive(true, options: [])
     }
 
-    /// 有插线的麦（无线麦的接收器）就用它，不用手机自带的
-    @discardableResult
-    static func preferWiredInput() -> Bool {
-        let session = AVAudioSession.sharedInstance()
-        guard let inputs = session.availableInputs else { return false }
-        for input in inputs {
-            let type = input.portType
-            // 苹果给 USB 音频起的 Swift 名字换过一次，按类型名里带不带 USB 来判断，换系统版本也不怕
-            let wired = type.rawValue.uppercased().contains("USB") || type == AVAudioSession.Port.headsetMic
-            if !wired { continue }
-            do {
-                try session.setPreferredInput(input)
-                return true
-            } catch {
-                return false
-            }
+    /// 手机现在能给的麦克风
+    static func inputOptions() -> [AVAudioSessionPortDescription] {
+        AVAudioSession.sharedInstance().availableInputs ?? []
+    }
+
+    /// 用户点哪个就用哪个，记住这个选择
+    static func selectInput(_ input: AVAudioSessionPortDescription) {
+        Settings.shared.model.preferredInputUID = input.uid
+        Settings.shared.save()
+        setupSession()
+    }
+
+    /// 现在定下来用哪个：用户点过就用点的；没点过就自动挑一个
+    static func pickedInput() -> AVAudioSessionPortDescription? {
+        pickInput(from: inputOptions())
+    }
+
+    private static func pickInput(from inputs: [AVAudioSessionPortDescription]) -> AVAudioSessionPortDescription? {
+        let wanted = Settings.shared.model.preferredInputUID
+        if !wanted.isEmpty, let hit = inputs.first(where: { $0.uid == wanted }) {
+            return hit
         }
-        return false
+        return inputs.min { rank($0) < rank($1) }
+    }
+
+    /// 自动挑的顺序：插线的无线麦接收器优先，其次有线耳机、蓝牙耳机，最后才是手机自带的麦
+    private static func rank(_ input: AVAudioSessionPortDescription) -> Int {
+        let type = input.portType.rawValue.uppercased()
+        if type.contains("USB") { return 0 }
+        if input.portType == .headsetMic { return 1 }
+        if type.contains("BLUETOOTH") { return 2 }
+        if input.portType == .builtInMic { return 4 }
+        return 3
     }
 
     /// 现在用的是哪个输入、有几个声道，给设置页看

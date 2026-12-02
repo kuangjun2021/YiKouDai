@@ -231,6 +231,12 @@ final class AsrSession {
 final class Backend {
     static let shared = Backend()
 
+    /// 一段合成好的声音，以及后端花了多少秒
+    struct Speech {
+        let data: Data
+        let seconds: Double
+    }
+
     private func authorizedRequest(_ path: String, method: String, body: [String: Any]?, timeout: TimeInterval) -> URLRequest? {
         let settings = Settings.shared
         guard !settings.model.apiKey.isEmpty, let url = URL(string: settings.baseUrl + path) else { return nil }
@@ -287,9 +293,9 @@ final class Backend {
         }
     }
 
-    /// 返回一段 wav 音频
+    /// 向后端要一段声音。后端第一次合成某种语言可能要现场准备，所以等得久一点：90 秒
     func tts(text: String, lang: String, voice: String, rate: Int, terms: Bool,
-             done: @escaping (Result<Data, Error>) -> Void) {
+             done: @escaping (Result<Speech, Error>) -> Void) {
         let body: [String: Any] = [
             "lang": lang,
             "text": text,
@@ -300,7 +306,15 @@ final class Backend {
             "chunkCount": 1,
             "terms": terms,
         ]
-        send(authorizedRequest("/v1/tts", method: "POST", body: body, timeout: 40), done: done)
+        let started = Date()
+        send(authorizedRequest("/v1/tts", method: "POST", body: body, timeout: 90)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
+            }
+        }
     }
 
     /// 设置页的“保存并测试”：能通就返回服务器回的内容

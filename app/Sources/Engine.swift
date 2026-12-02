@@ -82,12 +82,12 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             self.applySession()
             SoundBoard.shared.startKeepingAlive()
         }
-        log("已启动。输入：" + Capture.inputDescription())
+        log("已启动。麦克风：" + Capture.inputDescription())
     }
 
     /// 设置改了以后重新配一遍音频会话
     func applySession() {
-        Capture.setupSession(useBluetoothMic: Settings.shared.model.useBluetoothMic)
+        Capture.setupSession()
         SoundBoard.shared.startKeepingAlive()
     }
 
@@ -187,7 +187,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private func beginTurn(_ who: Who, auto: Bool) {
         guard state == .idle else { return }
         guard Settings.shared.isConfigured else {
-            log("还没填 Key，先到设置里填")
+            log("还没填 Key，先到 设置 → 连接 里填")
             SoundBoard.shared.play(.error)
             return
         }
@@ -238,7 +238,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             abort(tone: .error)
             return
         }
-        log("听第 \(channel + 1) 个声道。输入：" + Capture.inputDescription())
+        log("麦克风：" + Capture.inputDescription())
     }
 
     private func feed(_ level: Float) {
@@ -306,7 +306,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         let lang: String
         let text: String
         if turn.who == .me {
-            lang = targetLanguage()
+            lang = spokenLanguage()
             text = turn.translations[lang] ?? turn.translations["ms"] ?? turn.translations["en"] ?? ""
         } else {
             lang = "zh"
@@ -319,16 +319,32 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
         turn.spokenLang = lang
         setState(.speaking)
+        requestSpeech(text: text, lang: lang, terms: terms, turn: turn, attempt: 1)
+    }
+
+    /// 向后端要声音。没要回来就再要一次；还不行，我说的话改读英语，让对方至少听得见
+    private func requestSpeech(text: String, lang: String, terms: Bool, turn: Turn, attempt: Int) {
         Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: terms) { [weak self, weak turn] result in
             DispatchQueue.main.async {
                 guard let self = self, let turn = turn, self.state == .speaking, self.current === turn else { return }
                 switch result {
                 case .failure(let error):
+                    if attempt == 1 {
+                        self.log("\(Self.langName(lang))朗读没要回来（\(error.localizedDescription)），再试一次")
+                        self.requestSpeech(text: text, lang: lang, terms: terms, turn: turn, attempt: 2)
+                        return
+                    }
+                    if lang != "en", let english = turn.translations["en"], !english.isEmpty {
+                        self.log("\(Self.langName(lang))朗读失败，改读英语")
+                        self.requestSpeech(text: english, lang: "en", terms: terms, turn: turn, attempt: 3)
+                        return
+                    }
                     self.log("朗读失败：\(error.localizedDescription)")
                     self.setState(.idle)
-                case .success(let data):
-                    self.lastAudio = data
-                    self.play(data)
+                case .success(let speech):
+                    self.log("后端合成\(Self.langName(lang))声音用了 \(String(format: "%.1f", speech.seconds)) 秒")
+                    self.lastAudio = speech.data
+                    self.play(speech.data)
                 }
             }
         }
@@ -398,9 +414,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         if let tone = tone { SoundBoard.shared.play(tone) }
     }
 
-    // MARK: - 辅助键
+    // MARK: - 辅助键和页面会调的操作
 
-    private func replayLast() {
+    /// 再读一遍上一句
+    func replayLast() {
         guard state == .idle, let data = lastAudio else {
             log("还没有可重读的句子")
             return
@@ -414,6 +431,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         let index = order.firstIndex(of: Settings.shared.model.theirLanguage) ?? 0
         Settings.shared.model.theirLanguage = order[(index + 1) % order.count]
         Settings.shared.save()
+        announceLanguage()
+    }
+
+    /// 用对应的嗓音报一声现在读的是哪种语言
+    private func announceLanguage() {
         let lang = Settings.shared.model.theirLanguage
         log("对方语言改为：\(Self.langName(lang))")
         guard Settings.shared.isConfigured else { return }
@@ -426,8 +448,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         Backend.shared.tts(text: spoken.text, lang: spoken.lang, voice: Self.voice(for: spoken.lang),
                            rate: Self.rate(for: spoken.lang), terms: false) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self, case .success(let data) = result,
-                  let player = try? AVAudioPlayer(data: data) else { return }
+                guard let self = self, case .success(let speech) = result,
+                  let player = try? AVAudioPlayer(data: speech.data) else { return }
                 self.announcer = player
                 player.prepareToPlay()
                 player.play()
@@ -435,7 +457,57 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    /// “朗读”页的试听：要一小段声音放出来，把结果和后端耗时告诉页面
+    func previewSpeech(lang: String, done: @escaping (String) -> Void) {
+        let phrases = ["zh": "你好，这是译口袋的中文朗读。",
+                       "en": "Hello, this is the English voice.",
+                       "ms": "Helo, ini suara Bahasa Melayu."]
+        let text = phrases[lang] ?? "Hello"
+        guard Settings.shared.isConfigured else {
+            done("还没填 Key，先到 设置 → 连接 里填")
+            return
+        }
+        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: false) { [weak self] result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let error):
+                    done("失败：\(error.localizedDescription)")
+                case .success(let speech):
+                    if let player = try? AVAudioPlayer(data: speech.data) {
+                        self?.announcer = player
+                        player.prepareToPlay()
+                        player.play()
+                        done(String(format: "出声了，后端用了 %.1f 秒", speech.seconds))
+                    } else {
+                        done(String(format: "后端 %.1f 秒回了数据，但这段声音放不出来", speech.seconds))
+                    }
+                }
+            }
+        }
+    }
+
+    func clearHistory() {
+        turns.removeAll()
+        current = nil
+        lastAudio = nil
+        setState(.idle)
+    }
+
+    func clearLogs() {
+        logs.removeAll()
+        onLog?()
+    }
+
     // MARK: - 给页面看的
+
+    /// 我的话现在会读成哪种语言
+    func spokenLanguage() -> String {
+        switch Settings.shared.model.theirLanguage {
+        case "ms": return "ms"
+        case "en": return "en"
+        default: return lastTheirLanguage
+        }
+    }
 
     /// 最近一句话的原文和译文
     func statusInfo() -> String {
@@ -459,14 +531,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         return lines.joined(separator: "\n")
     }
 
-    private func targetLanguage() -> String {
-        switch Settings.shared.model.theirLanguage {
-        case "ms": return "ms"
-        case "en": return "en"
-        default: return lastTheirLanguage
-        }
-    }
-
     static func langName(_ code: String) -> String {
         switch code {
         case "zh": return "中文"
@@ -486,7 +550,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     }
 
     private static func rate(for lang: String) -> Int {
-        lang == "ms" ? 80 : 100
+        let base: Double = lang == "ms" ? 80 : 100
+        let factor: Double
+        switch Settings.shared.model.speechRate {
+        case "slow": factor = 0.85
+        case "fast": factor = 1.15
+        default: factor = 1.0
+        }
+        return Int(base * factor)
     }
 
     private func setState(_ new: State) {
@@ -496,7 +567,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     private func log(_ line: String) {
         logs.append("[\(Self.clock.string(from: Date()))] \(line)")
-        if logs.count > 60 { logs.removeFirst(logs.count - 60) }
+        if logs.count > 80 { logs.removeFirst(logs.count - 80) }
         onLog?()
     }
 

@@ -1,13 +1,31 @@
 import UIKit
+import AVFoundation
 
 extension UIColor {
     static let ykBg = UIColor(red: 0.055, green: 0.09, blue: 0.19, alpha: 1)
     static let ykCard = UIColor(red: 0.09, green: 0.13, blue: 0.29, alpha: 1)
     static let ykMine = UIColor(red: 0.12, green: 0.22, blue: 0.27, alpha: 1)
+    static let ykTheirs = UIColor(red: 0.25, green: 0.18, blue: 0.08, alpha: 1)
     static let ykFg = UIColor(red: 0.92, green: 0.94, blue: 0.98, alpha: 1)
     static let ykMuted = UIColor(red: 0.64, green: 0.69, blue: 0.80, alpha: 1)
     static let ykAccent = UIColor(red: 0.47, green: 0.85, blue: 0.82, alpha: 1)
+    static let ykAmber = UIColor(red: 0.96, green: 0.73, blue: 0.26, alpha: 1)
+    /// 大字卡可以选的文字颜色
+    static let ykTextColors = ["#EAF0FA", "#78D8D0", "#F5BA42", "#FFFFFF", "#FFB3A7", "#C5CCFF"]
+
+    /// 把 "#RRGGBB" 这样的写法变成颜色
+    static func ykHex(_ hex: String) -> UIColor {
+        var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 8, let value = UInt32(text, radix: 16) else { return .ykFg }
+        return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255,
+                       green: CGFloat((value >> 8) & 0xFF) / 255,
+                       blue: CGFloat(value & 0xFF) / 255,
+                       alpha: 1)
+    }
 }
+
+// MARK: - 小工具
 
 private func makeLabel(_ text: String, size: CGFloat, color: UIColor,
                        weight: UIFont.Weight = .regular, lines: Int = 0) -> UILabel {
@@ -19,65 +37,174 @@ private func makeLabel(_ text: String, size: CGFloat, color: UIColor,
     return label
 }
 
-/// 没填 Key 就显示设置页，填了就显示主页面
-final class RootController: UIViewController {
-    private var current: UIViewController?
+private func makeButton(_ title: String, size: CGFloat = 17, weight: UIFont.Weight = .semibold,
+                        color: UIColor = .ykFg, background: UIColor = .ykCard,
+                        radius: CGFloat = 16, height: CGFloat = 56) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(color, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: size, weight: weight)
+    button.backgroundColor = background
+    button.layer.cornerRadius = radius
+    button.heightAnchor.constraint(equalToConstant: height).isActive = true
+    return button
+}
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .ykBg
-        NotificationCenter.default.addObserver(forName: .yikoudaiSettingsChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.showRoot()
-        }
-        showRoot()
+private func makeLink(_ title: String) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(.ykAccent, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
+    button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    return button
+}
+
+private func makeRow(_ title: String, _ control: UIView) -> UIView {
+    private let label = makeLabel(title, size: 16, color: .ykFg)
+    let stack = UIStackView(arrangedSubviews: [label, control])
+    stack.axis = .horizontal
+    stack.alignment = .center
+    stack.spacing = 12
+    // 输入框要占满剩下的宽度，其他控件靠右就行
+    let isField = control is UITextField
+    label.setContentHuggingPriority(isField ? .defaultHigh : .defaultLow, for: .horizontal)
+    control.setContentHuggingPriority(isField ? .defaultLow : .required, for: .horizontal)
+    return stack
+}
+
+private func makeField(_ placeholder: String) -> UITextField {
+    let field = UITextField()
+    field.placeholder = placeholder
+    field.borderStyle = .none
+    field.layer.cornerRadius = 10
+    field.layer.borderWidth = 1
+    field.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
+    field.textColor = .ykFg
+    field.backgroundColor = .ykCard
+    field.font = .systemFont(ofSize: 16)
+    field.keyboardAppearance = .dark
+    field.autocapitalizationType = .none
+    field.autocorrectionType = .no
+    field.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    let pad = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+    field.leftView = pad
+    field.leftViewMode = .always
+    field.rightView = pad
+    field.rightViewMode = .always
+    return field
+}
+
+/// 一页的内容放在能滚动的框里，键盘弹出来也不会挡住
+private func makeForm(in view: UIView) -> UIStackView {
+    let scroll = UIScrollView()
+    scroll.keyboardDismissMode = .interactive
+    scroll.alwaysBounceVertical = true
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(scroll)
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.spacing = 14
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(stack)
+    NSLayoutConstraint.activate([
+        scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+        scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+        scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+        stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+        stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 20),
+        stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20),
+    ])
+    return stack
+}
+
+/// 设置首页的一行：点进去
+private func makeNavRow(_ title: String, _ detail: String, action: @escaping () -> Void) -> UIView {
+    let button = UIButton(type: .system)
+    let text = NSMutableAttributedString(string: title + "\n", attributes: [
+        .font: UIFont.systemFont(ofSize: 17, weight: .semibold),
+        .foregroundColor: UIColor.ykFg,
+    ])
+    text.append(NSAttributedString(string: detail, attributes: [
+        .font: UIFont.systemFont(ofSize: 13),
+        .foregroundColor: UIColor.ykMuted,
+    ]))
+    button.setAttributedTitle(text, for: .normal)
+    button.titleLabel?.numberOfLines = 0
+    button.contentHorizontalAlignment = .left
+    button.contentEdgeInsets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+    button.backgroundColor = .ykCard
+    button.layer.cornerRadius = 14
+    button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    return button
+}
+
+// MARK: - 根控制器
+
+final class RootController: UINavigationController {
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        navigationBar.barStyle = .black
+        navigationBar.isTranslucent = false
+        navigationBar.barTintColor = .ykBg
+        navigationBar.tintColor = .ykAccent
+        navigationBar.titleTextAttributes = [.foregroundColor: UIColor.ykFg]
+        let first: UIViewController = Settings.shared.isConfigured ? MainController() : ConnectionController(firstRun: true)
+        setViewControllers([first], animated: false)
     }
 
-    private func showRoot() {
-        if let old = current {
-            old.willMove(toParent: nil)
-            old.view.removeFromSuperview()
-            old.removeFromParent()
-        }
-        let next: UIViewController = Settings.shared.isConfigured ? StatusController() : SetupController(modal: false)
-        addChild(next)
-        next.view.frame = view.bounds
-        next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(next.view)
-        next.didMove(toParent: self)
-        current = next
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    /// 设置连上了，换到主页
+    func showMain() {
+        setViewControllers([MainController()], animated: true)
     }
 }
 
-/// 主页面：状态 + 对话流水 + 三个备用按钮。手机平时在口袋里，拿出来时用它看刚才翻了什么
-final class StatusController: UIViewController {
+// MARK: - 主页
+
+/// 状态条 + 当前这句的大字卡 + 两个按钮。卡片能翻转给对方看，字号字色能调
+final class MainController: UIViewController {
+    private static let hint = "耳机键：播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 重读，连按两下 = 取消"
+
     private let stateDot = UIView()
     private let stateLabel = makeLabel("待命", size: 28, color: .ykFg, weight: .semibold, lines: 1)
     private let meterBack = UIView()
     private let meterFill = UIView()
     private var meterWidth: NSLayoutConstraint?
-    private let feedScroll = UIScrollView()
-    private let feedStack = UIStackView()
-    private let inputLabel = makeLabel("", size: 12, color: .ykMuted)
-    private let logLabel = makeLabel("", size: 12, color: .ykMuted)
+    private let card = UIView()
+    private let tagLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let mainLabel = makeLabel("", size: 28, color: .ykFg, weight: .semibold)
+    private let subLabel = makeLabel("", size: 17, color: .ykFg)
+    private let divider = UIView()
+    private let originalLabel = makeLabel("", size: 15, color: .ykMuted)
+    private let displayBar = UIStackView()
+    private var colorDots: [UIButton] = []
+    private let flipButton = UIButton(type: .system)
+    private let previousButton = UIButton(type: .system)
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
-    private let replayButton = UIButton(type: .system)
-
-    private static let hint = "耳机键：播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 重读，连按两下 = 取消"
+    private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
+    private var flipped = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .ykBg
 
         let title = makeLabel("译口袋", size: 22, color: .ykFg, weight: .semibold, lines: 1)
-        let settings = UIButton(type: .system)
-        settings.setTitle("设置", for: .normal)
-        settings.setTitleColor(.ykAccent, for: .normal)
-        settings.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
-        settings.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
-        let top = UIStackView(arrangedSubviews: [title, settings])
+        let historyButton = makeLink("历史")
+        historyButton.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        let settingsButton = makeLink("设置")
+        settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
+        let gap = UIView()
+        gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let top = UIStackView(arrangedSubviews: [title, gap, historyButton, settingsButton])
         top.axis = .horizontal
         top.alignment = .center
+        top.spacing = 18
 
         stateDot.backgroundColor = .ykMuted
         stateDot.layer.cornerRadius = 6
@@ -107,106 +234,352 @@ final class StatusController: UIViewController {
         width.isActive = true
         meterWidth = width
 
-        feedScroll.showsVerticalScrollIndicator = false
-        feedScroll.translatesAutoresizingMaskIntoConstraints = false
-        feedScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        feedStack.axis = .vertical
-        feedStack.spacing = 12
-        feedStack.translatesAutoresizingMaskIntoConstraints = false
-        feedScroll.addSubview(feedStack)
-        NSLayoutConstraint.activate([
-            feedStack.topAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.topAnchor, constant: 12),
-            feedStack.bottomAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.bottomAnchor, constant: -12),
-            feedStack.leadingAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.leadingAnchor),
-            feedStack.trailingAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.trailingAnchor),
-            feedStack.widthAnchor.constraint(equalTo: feedScroll.frameLayoutGuide.widthAnchor),
-            feedScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
-        ])
+        // 卡片上方的两个小按钮
+        let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 36)
+        fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
+        flipButton.setTitle("翻转给对方看", for: .normal)
+        flipButton.setTitleColor(.ykFg, for: .normal)
+        flipButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        flipButton.backgroundColor = .ykCard
+        flipButton.layer.cornerRadius = 12
+        flipButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
+        let toolGap = UIView()
+        toolGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let tools = UIStackView(arrangedSubviews: [makeLabel("当前这句", size: 13, color: .ykMuted), toolGap, fontButton, flipButton])
+        tools.axis = .horizontal
+        tools.alignment = .center
+        tools.spacing = 10
 
-        styleControl(meButton, title: "我说")
-        styleControl(themButton, title: "对方说")
-        styleControl(replayButton, title: "重读上一句")
-        let buttons = UIStackView(arrangedSubviews: [meButton, themButton, replayButton])
+        buildDisplayBar()
+
+        // 大字卡
+        card.backgroundColor = .ykMine
+        card.layer.cornerRadius = 20
+        card.layer.borderWidth = 1.5
+        card.layer.borderColor = UIColor.ykAccent.cgColor
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.setContentHuggingPriority(1, for: .vertical)
+        card.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
+        divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        let cardStack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel, divider, originalLabel])
+        cardStack.axis = .vertical
+        cardStack.spacing = 10
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(cardStack)
+        let centerY = cardStack.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+        centerY.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            cardStack.topAnchor.constraint(greaterThanOrEqualTo: card.topAnchor, constant: 20),
+            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -20),
+            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            centerY,
+        ])
+        card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cardTapped)))
+
+        previousButton.setTitle("对话记录", for: .normal)
+        previousButton.setTitleColor(.ykMuted, for: .normal)
+        previousButton.titleLabel?.font = .systemFont(ofSize: 15)
+        previousButton.titleLabel?.numberOfLines = 2
+        previousButton.contentHorizontalAlignment = .left
+        previousButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        previousButton.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+
+        meButton.setTitle("我说", for: .normal)
+        themButton.setTitle("对方说", for: .normal)
+        for button in [meButton, themButton] {
+            button.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
+            button.layer.cornerRadius = 16
+            button.heightAnchor.constraint(equalToConstant: 60).isActive = true
+            button.addTarget(self, action: #selector(controlTapped(_:)), for: .touchUpInside)
+        }
+        let buttons = UIStackView(arrangedSubviews: [meButton, themButton])
         buttons.axis = .horizontal
         buttons.distribution = .fillEqually
-        buttons.spacing = 10
+        buttons.spacing = 12
 
-        let hintLabel = makeLabel(StatusController.hint, size: 12, color: .ykMuted)
-        hintLabel.numberOfLines = 0
-        logLabel.numberOfLines = 0
+        let hintLabel = makeLabel(MainController.hint, size: 12, color: .ykMuted)
+        logLine.lineBreakMode = .byTruncatingHead
 
-        let stack = UIStackView(arrangedSubviews: [top, stateRow, meterBack, feedScroll, buttons, hintLabel, inputLabel, logLabel])
+        let stack = UIStackView(arrangedSubviews: [top, stateRow, meterBack, tools, displayBar, card, previousButton, buttons, hintLabel, logLine])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
         ])
+        render()
+    }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
         Engine.shared.onStateChange = { [weak self] _ in self?.render() }
         Engine.shared.onLog = { [weak self] in self?.renderLog() }
         Engine.shared.onLevel = { [weak self] level in self?.showLevel(level) }
         render()
     }
 
-    private func styleControl(_ button: UIButton, title: String) {
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
-        button.layer.cornerRadius = 16
-        button.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        button.addTarget(self, action: #selector(controlTapped(_:)), for: .touchUpInside)
+    /// 字号和字色那一行，平时藏着
+    private func buildDisplayBar() {
+        displayBar.axis = .horizontal
+        displayBar.alignment = .center
+        displayBar.spacing = 10
+        displayBar.isHidden = true
+        displayBar.addArrangedSubview(makeLabel("字号", size: 14, color: .ykMuted))
+        let smaller = makeButton("A-", size: 16, weight: .semibold, radius: 12, height: 36)
+        smaller.addTarget(self, action: #selector(fontSmaller), for: .touchUpInside)
+        let bigger = makeButton("A+", size: 16, weight: .semibold, radius: 12, height: 36)
+        bigger.addTarget(self, action: #selector(fontLarger), for: .touchUpInside)
+        displayBar.addArrangedSubview(smaller)
+        displayBar.addArrangedSubview(bigger)
+        displayBar.setCustomSpacing(22, after: bigger)
+        displayBar.addArrangedSubview(makeLabel("字色", size: 14, color: .ykMuted))
+        for (index, hex) in UIColor.ykTextColors.enumerated() {
+            let dot = UIButton(type: .custom)
+            dot.backgroundColor = UIColor.ykHex(hex)
+            dot.layer.cornerRadius = 12
+            dot.layer.borderWidth = 2
+            dot.layer.borderColor = UIColor.clear.cgColor
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.tag = index
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: 24),
+                dot.heightAnchor.constraint(equalToConstant: 24),
+            ])
+            dot.addTarget(self, action: #selector(pickColor(_:)), for: .touchUpInside)
+            colorDots.append(dot)
+            displayBar.addArrangedSubview(dot)
+        }
     }
+
+    // MARK: 刷新
 
     private func render() {
         let state = Engine.shared.state
         stateLabel.text = state.rawValue
-        stateDot.backgroundColor = state == .idle ? .ykMuted : .ykAccent
+        switch state {
+        case .idle: stateDot.backgroundColor = .ykMuted
+        case .listeningMe: stateDot.backgroundColor = .ykAccent
+        case .listeningThem: stateDot.backgroundColor = .ykAmber
+        default: stateDot.backgroundColor = .ykFg
+        }
         let listeningMe = state == .listeningMe
         let listeningThem = state == .listeningThem
         meButton.setTitle(listeningMe ? "说完了" : "我说", for: .normal)
         themButton.setTitle(listeningThem ? "对方说完了" : "对方说", for: .normal)
-        setControl(meButton, active: listeningMe)
-        setControl(themButton, active: listeningThem)
-        setControl(replayButton, active: false)
-        inputLabel.text = "输入：" + Capture.inputDescription()
-        rebuildFeed()
+        meButton.backgroundColor = listeningMe ? .ykAccent : .ykCard
+        meButton.setTitleColor(listeningMe ? .ykBg : .ykFg, for: .normal)
+        themButton.backgroundColor = listeningThem ? .ykAmber : .ykCard
+        themButton.setTitleColor(listeningThem ? .ykBg : .ykFg, for: .normal)
+
+        let turns = Engine.shared.turns
+        if turns.count >= 2 {
+            previousButton.setTitle("上一句 · " + summary(turns[turns.count - 2]), for: .normal)
+        } else {
+            previousButton.setTitle(turns.isEmpty ? "对话记录" : "查看全部对话", for: .normal)
+        }
+        flipButton.setTitle(flipped ? "翻回来" : "翻转给对方看", for: .normal)
+        renderCard()
         renderLog()
     }
 
-    private func setControl(_ button: UIButton, active: Bool) {
-        button.backgroundColor = active ? .ykAccent : .ykCard
-        button.setTitleColor(active ? .ykBg : .ykFg, for: .normal)
+    /// 卡片上写什么：我说完显示给对方看的译文；对方说完显示中文
+    private func renderCard() {
+        let model = Settings.shared.model
+        let textColor = UIColor.ykHex(model.cardTextColor)
+        let scale = CGFloat(model.cardFontScale)
+        mainLabel.font = .systemFont(ofSize: 28 * scale, weight: .semibold)
+        subLabel.font = .systemFont(ofSize: 17 * scale)
+        originalLabel.font = .systemFont(ofSize: 15 * scale)
+        mainLabel.textColor = textColor
+        subLabel.textColor = textColor.withAlphaComponent(0.9)
+        for dot in colorDots {
+            dot.layer.borderColor = UIColor.ykTextColors[dot.tag] == model.cardTextColor ? UIColor.ykFg.cgColor : UIColor.clear.cgColor
+        }
+
+        var tag = ""
+        var main = ""
+        var sub = ""
+        var original = ""
+        var mine = true
+        if let turn = lastTurn() {
+            let source = Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
+            mine = turn.who == .me
+            tag = (mine ? "我 · " : "对方 · ") + source
+            if turn.text.isEmpty {
+                main = mine ? "正在听我说…" : "正在听对方说…"
+            } else if mine {
+                let target = Engine.shared.spokenLanguage()
+                main = turn.translations[target] ?? turn.translations["ms"] ?? turn.translations["en"] ?? "翻译中…"
+                let other = target == "en" ? "ms" : "en"
+                if let text = turn.translations[other] { sub = text }
+                original = "我：" + turn.text
+            } else {
+                main = turn.translations["zh"] ?? "翻译中…"
+                original = "原文：" + turn.text
+            }
+        } else {
+            tag = "按耳机键，或者按下面的按钮"
+            main = "还没开始"
+        }
+        switch Engine.shared.state {
+        case .transcribing where lastTurn()?.text.isEmpty ?? false:
+            main = "识别中…"
+        case .translating where lastTurn()?.translations.isEmpty ?? false:
+            main = "翻译中…"
+        default:
+            break
+        }
+        tagLabel.text = tag
+        mainLabel.text = main
+        subLabel.text = sub
+        subLabel.isHidden = sub.isEmpty
+        originalLabel.text = original
+        originalLabel.isHidden = original.isEmpty
+        divider.isHidden = original.isEmpty
+        card.backgroundColor = mine ? .ykMine : .ykTheirs
+        card.layer.borderColor = (mine ? UIColor.ykAccent : UIColor.ykAmber).withAlphaComponent(0.7).cgColor
+    }
+
+    private func lastTurn() -> Engine.Turn? {
+        Engine.shared.turns.last
+    }
+
+    private func summary(_ turn: Engine.Turn) -> String {
+        let who = turn.who == .me ? "我" : "对方"
+        let text = turn.translations["zh"] ?? turn.text
+        return who + "：" + String(text.prefix(16))
     }
 
     private func renderLog() {
-        logLabel.text = Engine.shared.logs.suffix(6).joined(separator: "\n")
+        logLine.text = Engine.shared.logs.last ?? ""
     }
 
     private func showLevel(_ level: Float) {
         let fraction = CGFloat(max(0, min(1, Double(level) * 4)))
         meterWidth?.constant = meterBack.bounds.width * fraction
+        if Engine.shared.state == .listeningThem { meterFill.backgroundColor = .ykAmber }
+        else { meterFill.backgroundColor = .ykAccent }
     }
 
-    // MARK: - 对话流水
+    // MARK: 操作
 
-    private func rebuildFeed() {
+    /// 点卡片 = 再读一遍
+    @objc private func cardTapped() {
+        Engine.shared.replayLast()
+    }
+
+    @objc private func controlTapped(_ sender: UIButton) {
+        if sender === meButton {
+            Engine.shared.keyPressed(.me)
+        } else {
+            Engine.shared.keyPressed(.them)
+        }
+    }
+
+    @objc private func toggleDisplayBar() {
+        displayBar.isHidden.toggle()
+    }
+
+    @objc private func fontSmaller() { adjustFont(-0.15) }
+    @objc private func fontLarger() { adjustFont(0.15) }
+
+    private func adjustFont(_ delta: Double) {
+        let value = Settings.shared.model.cardFontScale + delta
+        Settings.shared.model.cardFontScale = max(0.7, min(2.2, value))
+        Settings.shared.save()
+        renderCard()
+    }
+
+    @objc private func pickColor(_ sender: UIButton) {
+        guard UIColor.ykTextColors.indices.contains(sender.tag) else { return }
+        Settings.shared.model.cardTextColor = UIColor.ykTextColors[sender.tag]
+        Settings.shared.save()
+        renderCard()
+    }
+
+    /// 把卡片转半圈，手机放桌上或递过去，对方看到的是正的字
+    @objc private func flipCard() {
+        flipped.toggle()
+        UIView.animate(withDuration: 0.3) {
+            self.card.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
+        }
+        flipButton.setTitle(flipped ? "翻回来" : "翻转给对方看", for: .normal)
+    }
+
+    @objc private func openHistory() {
+        navigationController?.pushViewController(HistoryController(), animated: true)
+    }
+
+    @objc private func openSettings() {
+        navigationController?.pushViewController(SettingsHomeController(), animated: true)
+    }
+}
+
+// MARK: - 对话记录
+
+final class HistoryController: UIViewController {
+    private let feedScroll = UIScrollView()
+    private let feedStack = UIStackView()
+    private let emptyLabel = makeLabel("还没有对话。", size: 17, color: .ykMuted)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "对话记录"
+        view.backgroundColor = .ykBg
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "清空", style: .plain, target: self, action: #selector(clearAll))
+        emptyLabel.textAlignment = .center
+        feedScroll.showsVerticalScrollIndicator = false
+        feedScroll.translatesAutoresizingMaskIntoConstraints = false
+        feedStack.axis = .vertical
+        feedStack.spacing = 12
+        feedStack.translatesAutoresizingMaskIntoConstraints = false
+        feedScroll.addSubview(feedStack)
+        NSLayoutConstraint.activate([
+            feedScroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            feedScroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            feedScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            feedScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            feedStack.topAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.topAnchor, constant: 16),
+            feedStack.bottomAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.bottomAnchor, constant: -16),
+            feedStack.leadingAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            feedStack.trailingAnchor.constraint(equalTo: feedScroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            feedStack.widthAnchor.constraint(equalTo: feedScroll.frameLayoutGuide.widthAnchor, constant: -40),
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        rebuild()
+    }
+
+    private func rebuild() {
         feedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let turns = Engine.shared.turns
-        if turns.isEmpty {
-            let empty = makeLabel("还没开始。\n按耳机键，或者按下面的按钮。", size: 17, color: .ykMuted)
-            empty.textAlignment = .center
-            feedStack.addArrangedSubview(empty)
-        }
-        // 气泡最宽占八成六，文字的换行宽度按这个算，长句才能算对高度
+        if turns.isEmpty { feedStack.addArrangedSubview(emptyLabel) }
         let textMax = max(180, (view.bounds.width - 40) * 0.86 - 30)
         for turn in turns {
             feedStack.addArrangedSubview(cell(for: turn, textMax: textMax))
         }
-        scrollToBottom()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.feedScroll.layoutIfNeeded()
+            let bottom = self.feedScroll.contentSize.height - self.feedScroll.bounds.height
+            if bottom > 0 {
+                self.feedScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+            }
+        }
+    }
+
+    @objc private func clearAll() {
+        Engine.shared.clearHistory()
+        rebuild()
     }
 
     /// 一句话一个气泡：我的靠右、青绿描边；对方的靠左
@@ -215,29 +588,21 @@ final class StatusController: UIViewController {
         let bubble = UIView()
         bubble.backgroundColor = mine ? .ykMine : .ykCard
         bubble.layer.cornerRadius = 16
-        if mine {
-            bubble.layer.borderWidth = 1
-            bubble.layer.borderColor = UIColor(red: 0.47, green: 0.85, blue: 0.82, alpha: 0.6).cgColor
-        }
+        bubble.layer.borderWidth = 1
+        bubble.layer.borderColor = (mine ? UIColor.ykAccent : UIColor.ykAmber).withAlphaComponent(0.5).cgColor
         let source = Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
         var lines = [makeLabel(mine ? "我 · \(source)" : "对方 · \(source)", size: 12, color: .ykMuted)]
         if turn.text.isEmpty {
-            lines.append(makeLabel(mine ? "正在听我说…" : "正在听对方说…", size: 17, color: .ykMuted))
+            lines.append(makeLabel("正在听…", size: 17, color: .ykMuted))
         } else if mine {
-            lines.append(makeLabel(turn.text, size: 21, color: .ykFg, weight: .semibold))
+            lines.append(makeLabel(turn.text, size: 19, color: .ykFg, weight: .semibold))
             if let en = turn.translations["en"] { lines.append(makeLabel("英语  \(en)", size: 15, color: .ykFg)) }
             if let ms = turn.translations["ms"] { lines.append(makeLabel("马来语  \(ms)", size: 15, color: .ykFg)) }
-            if turn.translations.isEmpty { lines.append(makeLabel("翻译中…", size: 15, color: .ykMuted)) }
         } else {
             lines.append(makeLabel(turn.text, size: 15, color: .ykMuted))
-            if let zh = turn.translations["zh"] {
-                lines.append(makeLabel(zh, size: 21, color: .ykFg, weight: .semibold))
-            } else {
-                lines.append(makeLabel("翻译中…", size: 15, color: .ykMuted))
-            }
+            if let zh = turn.translations["zh"] { lines.append(makeLabel(zh, size: 19, color: .ykFg, weight: .semibold)) }
         }
         for label in lines { label.preferredMaxLayoutWidth = textMax }
-
         let inner = UIStackView(arrangedSubviews: lines)
         inner.axis = .vertical
         inner.spacing = 6
@@ -262,183 +627,178 @@ final class StatusController: UIViewController {
         }
         return container
     }
+}
 
-    private func scrollToBottom() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.feedScroll.layoutIfNeeded()
-            let bottom = self.feedScroll.contentSize.height - self.feedScroll.bounds.height
-            if bottom > 0 {
-                self.feedScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
-            }
-        }
-    }
+// MARK: - 设置首页
 
-    // MARK: - 操作
-
-    /// 屏幕上的按钮和耳机键走同一套规则
-    @objc private func controlTapped(_ sender: UIButton) {
-        if sender === meButton {
-            Engine.shared.keyPressed(.me)
-        } else if sender === themButton {
-            Engine.shared.keyPressed(.them)
-        } else {
-            Engine.shared.keyPressed(.aux)
-        }
-    }
-
-    @objc private func openSettings() {
-        present(UINavigationController(rootViewController: SetupController(modal: true)), animated: true)
+final class SettingsHomeController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "设置"
+        view.backgroundColor = .ykBg
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("手机平时放口袋里，这里的东西设一次就行。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeNavRow("麦克风", "现在用哪个麦，换一个，试音") { [weak self] in
+            self?.navigationController?.pushViewController(MicController(), animated: true)
+        })
+        stack.addArrangedSubview(makeNavRow("连接", "后端地址和 Key") { [weak self] in
+            self?.navigationController?.pushViewController(ConnectionController(firstRun: false), animated: true)
+        })
+        stack.addArrangedSubview(makeNavRow("朗读", "对方听哪种、语速、试听") { [weak self] in
+            self?.navigationController?.pushViewController(SpeechController(), animated: true)
+        })
+        stack.addArrangedSubview(makeNavRow("诊断", "日志和设备信息") { [weak self] in
+            self?.navigationController?.pushViewController(DiagnosticsController(), animated: true)
+        })
     }
 }
 
-/// 设置页：第一次填一次
-final class SetupController: UIViewController, UITextFieldDelegate {
-    private let isModal: Bool
-    private let baseField = UITextField()
-    private let keyField = UITextField()
-    private let nameField = UITextField()
-    private let bluetoothSwitch = UISwitch()
-    private let autoFollowSwitch = UISwitch()
-    private let termsSwitch = UISwitch()
-    private let myChannelControl = UISegmentedControl(items: ["第 1 个", "第 2 个"])
-    private let theirChannelControl = UISegmentedControl(items: ["第 1 个", "第 2 个"])
+// MARK: - 麦克风
+
+final class MicController: UIViewController {
+    private let currentLabel = makeLabel("", size: 15, color: .ykFg)
+    private let listStack = UIStackView()
+    private let levelLabel = makeLabel("", size: 14, color: .ykMuted)
+    private var testing = false
+    private var testWork: DispatchWorkItem?
+    private var peak: Float = 0
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "麦克风"
+        view.backgroundColor = .ykBg
+        listStack.axis = .vertical
+        listStack.spacing = 10
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("选哪个就用哪个。连上蓝牙耳机、或插上无线麦的接收器后，点“重新查找”，它会出现在下面。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(currentLabel)
+        stack.addArrangedSubview(makeLabel("可用的麦克风", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(listStack)
+        let refresh = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
+        refresh.addTarget(self, action: #selector(refresh), for: .touchUpInside)
+        stack.addArrangedSubview(refresh)
+        let test = makeButton("试音 5 秒", size: 17, weight: .medium, radius: 14, height: 48)
+        test.addTarget(self, action: #selector(startTest), for: .touchUpInside)
+        stack.addArrangedSubview(test)
+        stack.addArrangedSubview(levelLabel)
+        refresh()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopTest()
+    }
+
+    @objc private func refresh() {
+        currentLabel.text = "现在用的是：" + Capture.inputDescription()
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let options = Capture.inputOptions()
+        if options.isEmpty {
+            listStack.addArrangedSubview(makeLabel("没有找到麦克风。去 设置 → 隐私与安全性 → 麦克风 看看有没有允许译口袋。", size: 15, color: .ykMuted))
+        }
+        let picked = Capture.pickedInput()
+        for input in options {
+            let chosen = picked != nil && picked!.uid == input.uid
+            let channels = input.channels?.count ?? 0
+            let title = (chosen ? "✓  " : "") + input.portName + (channels > 1 ? "（\(channels) 路声音）" : "")
+            let button = makeButton(title, size: 17, weight: .medium,
+                                    color: chosen ? .ykBg : .ykFg,
+                                    background: chosen ? .ykAccent : .ykCard, radius: 14, height: 50)
+            button.contentHorizontalAlignment = .leading
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+            let input = input
+            button.addAction(UIAction { [weak self] _ in
+                Capture.selectInput(input)
+                self?.refresh()
+            }, for: .touchUpInside)
+            listStack.addArrangedSubview(button)
+        }
+    }
+
+    @objc private func startTest() {
+        guard !testing else { return }
+        peak = 0
+        do {
+            try Capture.shared.start(channel: 0, onPacket: { _ in }, onLevel: { [weak self] level in
+                DispatchQueue.main.async {
+                    guard let self = self, self.testing else { return }
+                    self.peak = max(self.peak, level)
+                    self.levelLabel.text = String(format: "正在听… 音量 %.0f%%", min(100, Double(level) * 400))
+                }
+            })
+        } catch {
+            levelLabel.text = "录音启动失败：\(error.localizedDescription)"
+            return
+        }
+        testing = true
+        levelLabel.text = "正在听… 对着麦说一句话"
+        let work = DispatchWorkItem { [weak self] in self?.stopTest() }
+        testWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    private func stopTest() {
+        guard testing else { return }
+        testing = false
+        testWork?.cancel()
+        Capture.shared.stop()
+        let percent = min(100, Double(peak) * 400)
+        levelLabel.text = peak < 0.005 ? "几乎没听到声音。换个麦克风，或者离麦近一点再试。" : String(format: "听到了，最大音量 %.0f%%", percent)
+    }
+}
+
+// MARK: - 连接
+
+final class ConnectionController: UIViewController, UITextFieldDelegate {
+    private let firstRun: Bool
+    private let baseField = makeField("https://…")
+    private let keyField = makeField("填电脑端管理页新建的 Key")
+    private let nameField = makeField("")
     private let resultLabel = makeLabel("", size: 14, color: .ykMuted)
-    private let inputLabel = makeLabel("", size: 13, color: .ykMuted)
     private var autoEntering = false
 
-    init(modal: Bool) {
-        isModal = modal
+    init(firstRun: Bool) {
+        self.firstRun = firstRun
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) {
-        isModal = false
+        firstRun = false
         super.init(coder: coder)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        title = "连接"
         view.backgroundColor = .ykBg
-        if isModal {
-            title = "连接设置"
-            navigationItem.leftBarButtonItem = UIBarButtonItem(title: "返回", style: .plain, target: self, action: #selector(goBack))
-            navigationItem.leftBarButtonItem?.tintColor = .ykAccent
-        }
-
         let model = Settings.shared.model
         baseField.text = model.apiBase
         keyField.text = model.apiKey
-        nameField.text = model.clientName
         keyField.isSecureTextEntry = true
+        nameField.text = model.clientName
         baseField.keyboardType = .URL
-        baseField.autocapitalizationType = .none
-        baseField.autocorrectionType = .no
-        keyField.autocapitalizationType = .none
-        keyField.autocorrectionType = .no
-        nameField.autocorrectionType = .no
-        nameField.autocapitalizationType = .none
-        for field in [baseField, keyField, nameField] { style(field) }
+        for field in [baseField, keyField, nameField] { field.delegate = self }
 
-        bluetoothSwitch.isOn = model.useBluetoothMic
-        autoFollowSwitch.isOn = model.autoFollow
-        termsSwitch.isOn = model.termsEnabled
-        myChannelControl.selectedSegmentIndex = model.myChannel > 0 ? 1 : 0
-        theirChannelControl.selectedSegmentIndex = model.theirChannel > 0 ? 1 : 0
-
-        let testButton = UIButton(type: .system)
-        testButton.setTitle("保存并测试", for: .normal)
+        let testButton = makeButton("保存并测试")
         testButton.setTitleColor(.ykBg, for: .normal)
-        testButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
         testButton.backgroundColor = .ykAccent
-        testButton.layer.cornerRadius = 14
-        testButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
         testButton.addTarget(self, action: #selector(saveAndTest), for: .touchUpInside)
-
-        let enterButton = UIButton(type: .system)
-        enterButton.setTitle(isModal ? "完成" : "进入", for: .normal)
+        let enterButton = makeButton(firstRun ? "进入" : "完成")
         enterButton.setTitleColor(.ykBg, for: .normal)
-        enterButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
         enterButton.backgroundColor = .ykAccent
-        enterButton.layer.cornerRadius = 14
-        enterButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
         enterButton.addTarget(self, action: #selector(enter), for: .touchUpInside)
 
-        var rows: [UIView] = []
-        if !isModal {
-            rows.append(makeLabel("连接设置", size: 26, color: .ykFg, weight: .semibold, lines: 1))
+        let stack = makeForm(in: view)
+        if firstRun {
+            stack.addArrangedSubview(makeLabel("连接设置", size: 26, color: .ykFg, weight: .semibold, lines: 1))
+            stack.addArrangedSubview(makeLabel("第一次用填一次。手机锁屏后按耳机键就能用。", size: 15, color: .ykMuted))
         }
-        rows.append(contentsOf: [
-            makeLabel("第一次用填一次。手机锁屏后按耳机键就能用。", size: 15, color: .ykMuted),
-            row("后端地址", baseField, stretch: true),
-            row("Key", keyField, stretch: true),
-            row("设备名", nameField, stretch: true),
-            row("用蓝牙耳机的麦克风", bluetoothSwitch),
-            row("我说完自动接着听对方", autoFollowSwitch),
-            row("翻译时套用术语库", termsSwitch),
-            row("我的麦是", myChannelControl),
-            row("对方的麦是", theirChannelControl),
-            testButton,
-            resultLabel,
-            enterButton,
-            makeLabel("现在的输入设备", size: 13, color: .ykMuted),
-            inputLabel,
-        ])
-
-        let stack = UIStackView(arrangedSubviews: rows)
-        stack.axis = .vertical
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = UIScrollView()
-        scroll.keyboardDismissMode = .interactive
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scroll)
-        scroll.addSubview(stack)
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
-            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20),
-        ])
-        showInput()
-    }
-
-    private func row(_ title: String, _ control: UIView, stretch: Bool = false) -> UIView {
-        let label = makeLabel(title, size: 16, color: .ykFg, lines: 1)
-        let stack = UIStackView(arrangedSubviews: [label, control])
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 12
-        label.setContentHuggingPriority(stretch ? .required : .defaultLow, for: .horizontal)
-        control.setContentHuggingPriority(stretch ? .defaultLow : .required, for: .horizontal)
-        return stack
-    }
-
-    private func style(_ field: UITextField) {
-        field.delegate = self
-        field.borderStyle = .none
-        field.layer.cornerRadius = 10
-        field.layer.borderWidth = 1
-        field.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
-        field.textColor = .ykFg
-        field.backgroundColor = .ykCard
-        field.font = .systemFont(ofSize: 16)
-        field.keyboardAppearance = .dark
-        field.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let pad = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
-        field.leftView = pad
-        field.leftViewMode = .always
-        field.rightView = pad
-        field.rightViewMode = .always
-    }
-
-    private func showInput() {
-        let options = Capture.availableInputNames().joined(separator: "、")
-        inputLabel.text = Capture.inputDescription() + (options.isEmpty ? "" : "；可选：" + options)
+        stack.addArrangedSubview(makeRow("后端地址", baseField))
+        stack.addArrangedSubview(makeRow("Key", keyField))
+        stack.addArrangedSubview(makeRow("设备名", nameField))
+        stack.addArrangedSubview(testButton)
+        stack.addArrangedSubview(resultLabel)
+        stack.addArrangedSubview(enterButton)
     }
 
     private func collect() {
@@ -447,15 +807,9 @@ final class SetupController: UIViewController, UITextFieldDelegate {
         model.apiKey = (keyField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         model.clientName = (nameField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if model.clientName.isEmpty { model.clientName = "yikoudai" }
-        model.useBluetoothMic = bluetoothSwitch.isOn
-        model.autoFollow = autoFollowSwitch.isOn
-        model.termsEnabled = termsSwitch.isOn
-        model.myChannel = myChannelControl.selectedSegmentIndex
-        model.theirChannel = theirChannelControl.selectedSegmentIndex
         Settings.shared.model = model
         Settings.shared.save()
         Engine.shared.applySession()
-        showInput()
     }
 
     @objc private func saveAndTest() {
@@ -471,8 +825,8 @@ final class SetupController: UIViewController, UITextFieldDelegate {
                     self.resultLabel.text = "没连上：\(error.localizedDescription)"
                 case .success(let body):
                     self.resultLabel.text = "连上了。" + String(body.prefix(160))
-                    // 连上了就自动进去，不用再找按钮
-                    guard !self.autoEntering else { return }
+                    guard self.firstRun, !self.autoEntering else { return }
+                    // 第一次设置，连上了就自动进主页
                     self.autoEntering = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.enter() }
                 }
@@ -483,23 +837,139 @@ final class SetupController: UIViewController, UITextFieldDelegate {
     @objc private func enter() {
         view.endEditing(true)
         collect()
-        if isModal {
-            dismiss(animated: true) {
-                NotificationCenter.default.post(name: .yikoudaiSettingsChanged, object: nil)
-            }
+        if firstRun {
+            (navigationController as? RootController)?.showMain()
         } else {
-            // 第一次设置时本页就是根页面，没有可关的窗口，直接让根页面换页
-            NotificationCenter.default.post(name: .yikoudaiSettingsChanged, object: nil)
+            navigationController?.popViewController(animated: true)
         }
-    }
-
-    @objc private func goBack() {
-        view.endEditing(true)
-        dismiss(animated: true)
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         view.endEditing(true)
         return true
+    }
+}
+
+// MARK: - 朗读
+
+final class SpeechController: UIViewController {
+    private let languageControl = UISegmentedControl(items: ["自动", "马来语", "英语"])
+    private let rateControl = UISegmentedControl(items: ["慢", "正常", "快"])
+    private let autoFollowSwitch = UISwitch()
+    private let termsSwitch = UISwitch()
+    private let resultLabel = makeLabel("", size: 14, color: .ykMuted)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "朗读"
+        view.backgroundColor = .ykBg
+        let model = Settings.shared.model
+        languageControl.selectedSegmentIndex = max(0, ["auto", "ms", "en"].firstIndex(of: model.theirLanguage) ?? 0)
+        rateControl.selectedSegmentIndex = max(0, ["slow", "normal", "fast"].firstIndex(of: model.speechRate) ?? 1)
+        autoFollowSwitch.isOn = model.autoFollow
+        termsSwitch.isOn = model.termsEnabled
+        languageControl.addTarget(self, action: #selector(changed), for: .valueChanged)
+        rateControl.addTarget(self, action: #selector(changed), for: .valueChanged)
+        autoFollowSwitch.addTarget(self, action: #selector(changed), for: .valueChanged)
+        termsSwitch.addTarget(self, action: #selector(changed), for: .valueChanged)
+
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("对方听哪种。“自动”是跟着对方上一句说的语言走。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeRow("对方听", languageControl))
+        stack.addArrangedSubview(makeRow("语速", rateControl))
+        stack.addArrangedSubview(makeRow("我说完自动接着听对方", autoFollowSwitch))
+        stack.addArrangedSubview(makeRow("翻译时套用术语库", termsSwitch))
+        stack.addArrangedSubview(makeLabel("试听：点一下就出声，顺便看后端要几秒", size: 13, color: .ykMuted))
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.distribution = .fillEqually
+        row.spacing = 10
+        let voices: [(String, String)] = [("中文", "zh"), ("英语", "en"), ("马来语", "ms")]
+        for (title, lang) in voices {
+            let button = makeButton(title, size: 16, weight: .medium, radius: 14, height: 48)
+            button.addAction(UIAction { [weak self] _ in self?.preview(lang) }, for: .touchUpInside)
+            row.addArrangedSubview(button)
+        }
+        stack.addArrangedSubview(row)
+        stack.addArrangedSubview(resultLabel)
+    }
+
+    @objc private func changed() {
+        var model = Settings.shared.model
+        model.theirLanguage = ["auto", "ms", "en"][max(0, languageControl.selectedSegmentIndex)]
+        model.speechRate = ["slow", "normal", "fast"][max(0, rateControl.selectedSegmentIndex)]
+        model.autoFollow = autoFollowSwitch.isOn
+        model.termsEnabled = termsSwitch.isOn
+        Settings.shared.model = model
+        Settings.shared.save()
+    }
+
+    private func preview(_ lang: String) {
+        resultLabel.text = Engine.langName(lang) + "：正在向后端要声音，最长等 90 秒…"
+        Engine.shared.previewSpeech(lang: lang) { [weak self] text in
+            self?.resultLabel.text = text
+        }
+    }
+}
+
+// MARK: - 诊断
+
+final class DiagnosticsController: UIViewController {
+    private let text = UITextView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "诊断"
+        view.backgroundColor = .ykBg
+        text.backgroundColor = .ykCard
+        text.textColor = .ykFg
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.isEditable = false
+        text.layer.cornerRadius = 12
+        text.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        text.translatesAutoresizingMaskIntoConstraints = false
+        let copy = makeButton("复制", size: 15, weight: .medium, radius: 12, height: 44)
+        copy.addTarget(self, action: #selector(copyAll), for: .touchUpInside)
+        let clear = makeButton("清空日志", size: 15, weight: .medium, radius: 12, height: 44)
+        clear.addTarget(self, action: #selector(clearLogs), for: .touchUpInside)
+        let buttons = UIStackView(arrangedSubviews: [copy, clear])
+        buttons.axis = .horizontal
+        buttons.distribution = .fillEqually
+        buttons.spacing = 10
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(buttons)
+        view.addSubview(text)
+        NSLayoutConstraint.activate([
+            buttons.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            buttons.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            buttons.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            text.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 12),
+            text.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            text.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            text.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+        ])
+        refresh()
+    }
+
+    private func refresh() {
+        var lines = [
+            "状态：\(Engine.shared.state.rawValue)",
+            "后端：\(Settings.shared.baseUrl)",
+            "麦克风：\(Capture.inputDescription())",
+            "可选的麦克风：" + Capture.inputOptions().map { $0.portName }.joined(separator: "、"),
+            "",
+            "日志：",
+        ]
+        lines.append(contentsOf: Engine.shared.logs)
+        text.text = lines.joined(separator: "\n")
+    }
+
+    @objc private func copyAll() {
+        UIPasteboard.general.string = text.text
+    }
+
+    @objc private func clearLogs() {
+        Engine.shared.clearLogs()
+        refresh()
     }
 }

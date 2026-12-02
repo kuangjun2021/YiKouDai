@@ -8,23 +8,28 @@ final class Settings {
     static let shared = Settings()
 
     struct Model: Codable {
-        var apiBase: String = "https://livetranslatepro.szfreeusers.com"
-        var apiKey: String = ""
-        var clientName: String = "yikoudai"
-        // 测试期用蓝牙耳机的麦克风；插线的无线麦到了改成 false
-        var useBluetoothMic: Bool = true
-        // 两只麦各占一个声道：我是第几个、对方是第几个（从 0 数）
-        var myChannel: Int = 0
-        var theirChannel: Int = 1
-        var termsEnabled: Bool = true
+        var apiBase = "https://livetranslatepro.szfreeusers.com"
+        var apiKey = ""
+        var clientName = "yikoudai"
+        // 用户在“麦克风”页点过的那个设备；没点过就是空串，由 App 自动挑
+        var preferredInputUID = ""
+        // 一拖二无线麦到货后用：两只麦各占一路，我是第几路、对方是第几路（从 0 数）
+        var myChannel = 0
+        var theirChannel = 1
+        var termsEnabled = true
         // 我说完、音箱读完之后，自动接着听对方几秒
-        var autoFollow: Bool = true
+        var autoFollow = true
         // 判断“有人开始说话了”的能量门限
         var speechThreshold: Float = 0.03
         // 按键后多久没人说话就取消（秒）
         var idleTimeout: Double = 10
         // 我方译文读哪种：auto 跟随对方上一句，或固定 ms / en
-        var theirLanguage: String = "auto"
+        var theirLanguage = "auto"
+        // 语速：slow / normal / fast
+        var speechRate = "normal"
+        // 主页大字卡的字号倍数和文字颜色
+        var cardFontScale: Double = 1.0
+        var cardTextColor = "#EAF0FA"
 
         init() {}
 
@@ -34,7 +39,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .apiBase) { apiBase = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .apiKey) { apiKey = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .clientName) { clientName = v }
-            if let v = try c.decodeIfPresent(Bool.self, forKey: .useBluetoothMic) { useBluetoothMic = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .preferredInputUID) { preferredInputUID = v }
             if let v = try c.decodeIfPresent(Int.self, forKey: .myChannel) { myChannel = v }
             if let v = try c.decodeIfPresent(Int.self, forKey: .theirChannel) { theirChannel = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .termsEnabled) { termsEnabled = v }
@@ -42,6 +47,9 @@ final class Settings {
             if let v = try c.decodeIfPresent(Float.self, forKey: .speechThreshold) { speechThreshold = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .idleTimeout) { idleTimeout = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .theirLanguage) { theirLanguage = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .speechRate) { speechRate = v }
+            if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .cardTextColor) { cardTextColor = v }
         }
     }
 
@@ -72,7 +80,7 @@ final class Settings {
         return s
     }
 
-    /// 只写文件。要不要通知页面刷新，由调用的人决定
+    /// 只写文件，不通知任何人
     func save() {
         if let data = try? JSONEncoder().encode(model) {
             try? data.write(to: fileURL, options: [.atomic])
