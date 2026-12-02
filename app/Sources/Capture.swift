@@ -41,7 +41,8 @@ final class Capture {
         guard let inputs = session.availableInputs else { return false }
         for input in inputs {
             let type = input.portType
-            let wired = (type == AVAudioSession.Port.USB) || (type == AVAudioSession.Port.headsetMic)
+            // 苹果给 USB 音频起的 Swift 名字换过一次，按类型名里带不带 USB 来判断，换系统版本也不怕
+            let wired = type.rawValue.uppercased().contains("USB") || type == AVAudioSession.Port.headsetMic
             if !wired { continue }
             do {
                 try session.setPreferredInput(input)
