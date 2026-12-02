@@ -166,15 +166,16 @@ final class RootController: UINavigationController {
 
 // MARK: - 主页
 
-/// 状态条 + 当前这句的大字卡 + 两个按钮。卡片能翻转给对方看，字号字色能调
+/// 状态行 + 大字卡 + 最近几句 + 两个按钮。没有标题行，顶部直接拉满
 final class MainController: UIViewController {
-    private static let hint = "耳机键：播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 重读，连按两下 = 取消"
+    private static let hint = "说明：播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 重读，连按两下 = 取消。说完再按一下同一个键就结束。"
 
     private let stateDot = UIView()
-    private let stateLabel = makeLabel("待命", size: 28, color: .ykFg, weight: .semibold, lines: 1)
+    private let stateLabel = makeLabel("待命", size: 26, color: .ykFg, weight: .semibold, lines: 1)
     private let meterBack = UIView()
     private let meterFill = UIView()
     private var meterWidth: NSLayoutConstraint?
+    private let powerButton = UIButton(type: .system)
     private let card = UIView()
     private let tagLabel = makeLabel("", size: 13, color: .ykMuted)
     private let mainLabel = makeLabel("", size: 28, color: .ykFg, weight: .semibold)
@@ -183,30 +184,20 @@ final class MainController: UIViewController {
     private let originalLabel = makeLabel("", size: 15, color: .ykMuted)
     private let displayBar = UIStackView()
     private var colorDots: [UIButton] = []
-    private let flipButton = UIButton(type: .system)
-    private let previousButton = UIButton(type: .system)
+    private let recentScroll = UIScrollView()
+    private let recentStack = UIStackView()
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
-    private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
-    private var flipped = false
-    private var historyItem = UIBarButtonItem()
-    private var settingsItem = UIBarButtonItem()
-    private var powerItem = UIBarButtonItem()
     private let foldButton = UIButton(type: .system)
     private let foldContainer = UIStackView()
+    private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
+    private var flipped = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .ykBg
 
-        // 顶栏直接用系统的导航栏，不再自己画一行，省地方
-        navigationItem.title = "译口袋"
-        navigationItem.largeTitleDisplayMode = .never
-        historyItem = UIBarButtonItem(title: "历史", style: .plain, target: self, action: #selector(openHistory))
-        settingsItem = UIBarButtonItem(title: "设置", style: .plain, target: self, action: #selector(openSettings))
-        powerItem = UIBarButtonItem(title: "退出", style: .plain, target: self, action: #selector(togglePower))
-        navigationItem.rightBarButtonItems = [powerItem, settingsItem, historyItem]
-
+        // 状态和三个入口挤在同一行，右对齐
         stateDot.backgroundColor = .ykMuted
         stateDot.layer.cornerRadius = 6
         stateDot.translatesAutoresizingMaskIntoConstraints = false
@@ -214,10 +205,26 @@ final class MainController: UIViewController {
             stateDot.widthAnchor.constraint(equalToConstant: 12),
             stateDot.heightAnchor.constraint(equalToConstant: 12),
         ])
+        stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let stateRow = UIStackView(arrangedSubviews: [stateDot, stateLabel])
         stateRow.axis = .horizontal
         stateRow.alignment = .center
         stateRow.spacing = 10
+        let linkGap = UIView()
+        linkGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let historyLink = makeLink("历史")
+        historyLink.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        let settingsLink = makeLink("设置")
+        settingsLink.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
+        powerButton.setTitle("退出", for: .normal)
+        powerButton.setTitleColor(.ykAccent, for: .normal)
+        powerButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
+        powerButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        powerButton.addTarget(self, action: #selector(togglePower), for: .touchUpInside)
+        let topRow = UIStackView(arrangedSubviews: [stateRow, linkGap, historyLink, settingsLink, powerButton])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.spacing = 16
 
         meterBack.backgroundColor = UIColor(white: 1, alpha: 0.12)
         meterBack.layer.cornerRadius = 3
@@ -235,65 +242,64 @@ final class MainController: UIViewController {
         width.isActive = true
         meterWidth = width
 
-        // 卡片上方的两个小按钮
-        let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 36)
-        fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
-        flipButton.setTitle("翻转给对方看", for: .normal)
-        flipButton.setTitleColor(.ykFg, for: .normal)
-        flipButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-        flipButton.backgroundColor = .ykCard
-        flipButton.layer.cornerRadius = 12
-        flipButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
-        let toolGap = UIView()
-        toolGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let tools = UIStackView(arrangedSubviews: [makeLabel("当前这句", size: 13, color: .ykMuted), toolGap, fontButton, flipButton])
-        tools.axis = .horizontal
-        tools.alignment = .center
-        tools.spacing = 10
-
-        buildDisplayBar()
-
-        // 大字卡
+        // 大字卡。字号和字色、翻转两个小按钮放进卡片右上角，不另占一行
         card.backgroundColor = .ykMine
         card.layer.cornerRadius = 20
         card.layer.borderWidth = 1.5
         card.layer.borderColor = UIColor.ykAccent.cgColor
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
-        card.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        card.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
         divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let cardStack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel, divider, originalLabel])
+        let fontButton = makeButton("Aa", size: 14, weight: .semibold, radius: 11, height: 30)
+        fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
+        let flipButton = makeButton("翻转", size: 14, weight: .semibold, radius: 11, height: 30)
+        flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
+        let cardGap = UIView()
+        cardGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let cardTop = UIStackView(arrangedSubviews: [tagLabel, cardGap, fontButton, flipButton])
+        cardTop.axis = .horizontal
+        cardTop.alignment = .center
+        cardTop.spacing = 8
+        let cardStack = UIStackView(arrangedSubviews: [cardTop, mainLabel, subLabel, divider, originalLabel])
         cardStack.axis = .vertical
         cardStack.spacing = 10
         cardStack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(cardStack)
-        let centerY = cardStack.centerYAnchor.constraint(equalTo: card.centerYAnchor)
-        centerY.priority = .defaultLow
         NSLayoutConstraint.activate([
-            cardStack.topAnchor.constraint(greaterThanOrEqualTo: card.topAnchor, constant: 20),
-            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -20),
-            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-            centerY,
+            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
+            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
         ])
         card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cardTapped)))
 
-        previousButton.setTitle("对话记录", for: .normal)
-        previousButton.setTitleColor(.ykMuted, for: .normal)
-        previousButton.titleLabel?.font = .systemFont(ofSize: 15)
-        previousButton.titleLabel?.numberOfLines = 2
-        previousButton.contentHorizontalAlignment = .left
-        previousButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        previousButton.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        buildDisplayBar()
+
+        // 最近几句：一句都没有时，这里就是“怎么用”
+        recentScroll.showsVerticalScrollIndicator = false
+        recentScroll.translatesAutoresizingMaskIntoConstraints = false
+        recentScroll.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+        recentScroll.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
+        recentStack.axis = .vertical
+        recentStack.spacing = 8
+        recentStack.translatesAutoresizingMaskIntoConstraints = false
+        recentScroll.addSubview(recentStack)
+        NSLayoutConstraint.activate([
+            recentScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
+            recentStack.topAnchor.constraint(equalTo: recentScroll.contentLayoutGuide.topAnchor, constant: 4),
+            recentStack.bottomAnchor.constraint(equalTo: recentScroll.contentLayoutGuide.bottomAnchor),
+            recentStack.leadingAnchor.constraint(equalTo: recentScroll.contentLayoutGuide.leadingAnchor),
+            recentStack.trailingAnchor.constraint(equalTo: recentScroll.contentLayoutGuide.trailingAnchor),
+            recentStack.widthAnchor.constraint(equalTo: recentScroll.frameLayoutGuide.widthAnchor),
+        ])
 
         meButton.setTitle("我说", for: .normal)
         themButton.setTitle("对方说", for: .normal)
         for button in [meButton, themButton] {
             button.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
             button.layer.cornerRadius = 16
-            button.heightAnchor.constraint(equalToConstant: 60).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 58).isActive = true
             button.addTarget(self, action: #selector(controlTapped(_:)), for: .touchUpInside)
         }
         let buttons = UIStackView(arrangedSubviews: [meButton, themButton])
@@ -301,41 +307,46 @@ final class MainController: UIViewController {
         buttons.distribution = .fillEqually
         buttons.spacing = 12
 
-        let hintLabel = makeLabel(MainController.hint, size: 12, color: .ykMuted)
-        logLine.lineBreakMode = .byTruncatingHead
-        // 说明和最近一条日志默认收起来，点 ^ 才展开，省屏幕
         foldButton.setTitle("^ 说明", for: .normal)
         foldButton.setTitleColor(.ykMuted, for: .normal)
         foldButton.titleLabel?.font = .systemFont(ofSize: 12)
         foldButton.contentHorizontalAlignment = .left
         foldButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
         foldButton.addTarget(self, action: #selector(toggleFold), for: .touchUpInside)
+        let hintLabel = makeLabel(MainController.hint, size: 12, color: .ykMuted)
+        logLine.lineBreakMode = .byTruncatingHead
         foldContainer.axis = .vertical
         foldContainer.spacing = 4
         foldContainer.isHidden = true
         foldContainer.addArrangedSubview(hintLabel)
         foldContainer.addArrangedSubview(logLine)
 
-        let stack = UIStackView(arrangedSubviews: [stateRow, meterBack, tools, displayBar, card, previousButton, buttons, foldButton, foldContainer])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, card, recentScroll, buttons, foldButton, foldContainer])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
         ])
         render()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(true, animated: animated)
         Engine.shared.onStateChange = { [weak self] _ in self?.render() }
         Engine.shared.onLog = { [weak self] in self?.renderLog() }
         Engine.shared.onLevel = { [weak self] level in self?.showLevel(level) }
         render()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
     }
 
     /// 字号和字色那一行，平时藏着
@@ -377,7 +388,7 @@ final class MainController: UIViewController {
         if Engine.shared.isDormant {
             stateLabel.text = "已停止（省电）"
             stateDot.backgroundColor = .ykMuted
-            powerItem.title = "恢复"
+            powerButton.setTitle("恢复", for: .normal)
             meButton.setTitle("我说", for: .normal)
             themButton.setTitle("对方说", for: .normal)
             meButton.backgroundColor = .ykCard
@@ -385,12 +396,13 @@ final class MainController: UIViewController {
             themButton.backgroundColor = .ykCard
             themButton.setTitleColor(.ykFg, for: .normal)
             renderCard()
+            rebuildRecent()
             renderLog()
             return
         }
         let state = Engine.shared.state
         stateLabel.text = state.rawValue
-        powerItem.title = "退出"
+        powerButton.setTitle("退出", for: .normal)
         switch state {
         case .idle: stateDot.backgroundColor = .ykMuted
         case .listeningMe: stateDot.backgroundColor = .ykAccent
@@ -405,15 +417,8 @@ final class MainController: UIViewController {
         meButton.setTitleColor(listeningMe ? .ykBg : .ykFg, for: .normal)
         themButton.backgroundColor = listeningThem ? .ykAmber : .ykCard
         themButton.setTitleColor(listeningThem ? .ykBg : .ykFg, for: .normal)
-
-        let turns = Engine.shared.turns
-        if turns.count >= 2 {
-            previousButton.setTitle("上一句 · " + summary(turns[turns.count - 2]), for: .normal)
-        } else {
-            previousButton.setTitle(turns.isEmpty ? "对话记录" : "查看全部对话", for: .normal)
-        }
-        flipButton.setTitle(flipped ? "翻回来" : "翻转给对方看", for: .normal)
         renderCard()
+        rebuildRecent()
         renderLog()
     }
 
@@ -431,8 +436,8 @@ final class MainController: UIViewController {
             dot.layer.borderColor = UIColor.ykTextColors[dot.tag] == model.cardTextColor ? UIColor.ykFg.cgColor : UIColor.clear.cgColor
         }
 
-        var tag = ""
-        var main = ""
+        var tag = "当前这句"
+        var main = "按下面的“我说”开始"
         var sub = ""
         var original = ""
         var mine = true
@@ -452,9 +457,6 @@ final class MainController: UIViewController {
                 main = turn.translations["zh"] ?? "翻译中…"
                 original = "原文：" + turn.text
             }
-        } else {
-            tag = "按耳机键，或者按下面的按钮"
-            main = "还没开始"
         }
         switch Engine.shared.state {
         case .transcribing where lastTurn()?.text.isEmpty ?? false:
@@ -479,10 +481,41 @@ final class MainController: UIViewController {
         Engine.shared.turns.last
     }
 
-    private func summary(_ turn: Engine.Turn) -> String {
-        let who = turn.who == .me ? "我" : "对方"
-        let text = turn.translations["zh"] ?? turn.text
-        return who + "：" + String(text.prefix(16))
+    /// 最近几句；一句都没有时，这里就是“怎么用”
+    private func rebuildRecent() {
+        recentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let turns = Engine.shared.turns
+        if turns.isEmpty {
+            let guide = makeLabel("""
+            怎么用：
+
+            · 耳机上的播放/暂停 = “我说”，说完再按一下结束
+            · 耳机上的下一曲 = “对方说”，说完再按一下结束
+            · 耳机键不灵，就点下面两个按钮，规则一样
+            · 说完会自动翻译、读出来；点大卡片可以再读一遍
+            """, size: 14, color: .ykMuted)
+            recentStack.addArrangedSubview(guide)
+            return
+        }
+        for turn in turns.suffix(6).reversed() {
+            let who = turn.who == .me ? "我" : "对方"
+            let text: String
+            if turn.who == .me {
+                text = turn.translations[Engine.shared.spokenLanguage()] ?? turn.text
+            } else {
+                text = turn.translations["zh"] ?? turn.text
+            }
+            let line = makeLabel("\(who)：\(text)", size: 14, color: .ykMuted, lines: 2)
+            recentStack.addArrangedSubview(line)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.recentScroll.layoutIfNeeded()
+            let bottom = self.recentScroll.contentSize.height - self.recentScroll.bounds.height
+            if bottom > 0 {
+                self.recentScroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+            }
+        }
     }
 
     private func renderLog() {
@@ -538,7 +571,6 @@ final class MainController: UIViewController {
         UIView.animate(withDuration: 0.3) {
             self.card.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
         }
-        flipButton.setTitle(flipped ? "翻回来" : "翻转给对方看", for: .normal)
     }
 
     @objc private func toggleFold() {
