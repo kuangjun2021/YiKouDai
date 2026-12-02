@@ -41,7 +41,7 @@ final class Capture {
         guard let inputs = session.availableInputs else { return false }
         for input in inputs {
             let type = input.portType
-            let wired = (type == AVAudioSession.Port.usb) || (type == AVAudioSession.Port.headsetMic)
+            let wired = (type == AVAudioSession.Port.USB) || (type == AVAudioSession.Port.headsetMic)
             if !wired { continue }
             do {
                 try session.setPreferredInput(input)
