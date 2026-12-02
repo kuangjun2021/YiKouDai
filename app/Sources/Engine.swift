@@ -146,8 +146,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     func keyPressed(_ key: Key) {
         if isDormant {
-            log("已停止（省电）。要再用，点右上角『恢复』")
-            return
+            // 按了就自动开启，别让人再去找“开启”按钮
+            wake()
         }
         let now = Date().timeIntervalSince1970
         // 同一下键系统偶尔会连发两次（比如“播放”和“播放/暂停”各来一次），吞掉
@@ -387,6 +387,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         player.prepareToPlay()
         player.play()
         speaker = player
+        log("开始播放 \(String(format: "%.1f", player.duration)) 秒的声音，音量 \(String(format: "%.1f", player.volume))")
         // 兜底：按字节粗估时长，再留 8 秒，到点还没放完就强制回待命
         let limit = Double(data.count) / 32000.0 + 8.0
         let work = DispatchWorkItem { [weak self, weak player] in
@@ -400,13 +401,25 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
     }
 
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        DispatchQueue.main.async { [weak self, weak player] in
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {        DispatchQueue.main.async { [weak self, weak player] in
             guard let self = self, let player = player, self.speaker === player, self.state == .speaking else { return }
             self.speakGuard?.cancel()
             self.speaker = nil
             self.setState(.idle)
             self.afterSpeaking()
+        }
+    }
+
+    /// 音频数据坏了放不出来时，记下来，别只在屏幕上“假装在朗读”
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.log("声音解码失败：\(error?.localizedDescription ?? "未知原因")")
+            if self.speaker === player {
+                self.speakGuard?.cancel()
+                self.speaker = nil
+                self.setState(.idle)
+            }
         }
     }
 
