@@ -72,6 +72,19 @@ NAME="$OUT/${APP_ID}_${VERSION}_iphoneos-arm64.deb"
 rm -f "$OUT"/*.deb
 # --root-owner-group：包里文件的主人一律写成 root，不沿用构建机的账号
 dpkg-deb --root-owner-group -b "$PKG" "$NAME" >/dev/null
-echo "包：$NAME"
+echo "deb：$NAME"
 echo "大小：$(stat -f%z "$NAME") 字节"
 shasum -a 256 "$NAME"
+
+echo "== 打 ipa（给巨魔装）=="
+# 结构必须是 Payload/xxx.app，巨魔点一下就装；二进制上面已经伪签名过了
+IPA_DIR="$ROOT/build/ipa"
+rm -rf "$IPA_DIR"
+mkdir -p "$IPA_DIR/Payload"
+cp -R "$APP" "$IPA_DIR/Payload/YiKouDai.app"
+IPA="$OUT/YiKouDai_${VERSION}.ipa"
+rm -f "$OUT"/*.ipa
+( cd "$IPA_DIR" && zip -q -r "$IPA" Payload )
+echo "ipa：$IPA"
+echo "大小：$(stat -f%z "$IPA") 字节"
+shasum -a 256 "$IPA"
