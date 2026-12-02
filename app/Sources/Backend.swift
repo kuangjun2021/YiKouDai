@@ -318,6 +318,29 @@ final class Backend {
         }
     }
 
+    /// 后端有哪些日志能读（只读）
+    func logsList(done: @escaping (Result<[String], Error>) -> Void) {
+        send(authorizedRequest("/v1/logs/list", method: "GET", body: nil, timeout: 15)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let files = obj["files"] as? [[String: Any]] else {
+                    done(.failure(BackendError.server("日志列表格式不对")))
+                    return
+                }
+                let lines: [String] = files.map { item in
+                    let name = item["name"] as? String ?? "?"
+                    let label = item["label"] as? String ?? ""
+                    let size = item["size"] as? Double ?? 0
+                    return label + "  " + name + "  " + String(Int(size / 1024)) + " KB"
+                }
+                done(.success(lines))
+            }
+        }
+    }
+
     /// 读后端日志的尾部（只读，任何有效 Key 都能读）
     func logsTail(name: String, lines: Int = 200, done: @escaping (Result<String, Error>) -> Void) {
         let escaped = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name

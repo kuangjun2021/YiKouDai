@@ -274,7 +274,7 @@ final class MainController: UIViewController {
         card.heightAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let replayButton = makeButton("▶ 再读一遍", size: 13, weight: .medium, radius: 11, height: 30)
+        let replayButton = makeButton("▶ 重播", size: 13, weight: .medium, radius: 11, height: 30)
         replayButton.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
         let stopButton = makeButton("■ 停止", size: 13, weight: .medium, radius: 11, height: 30)
         stopButton.addTarget(self, action: #selector(stopTapped), for: .touchUpInside)
@@ -1008,13 +1008,13 @@ final class DiagnosticsController: UIViewController {
         row1.axis = .horizontal
         row1.distribution = .fillEqually
         row1.spacing = 10
-        let ttsLog = makeButton("看 TTS 日志", size: 15, weight: .medium, radius: 12, height: 42)
-        ttsLog.addTarget(self, action: #selector(loadTtsLog), for: .touchUpInside)
-        let hostLog = makeButton("看宿主日志", size: 15, weight: .medium, radius: 12, height: 42)
+        let listLog = makeButton("日志列表", size: 15, weight: .medium, radius: 12, height: 42)
+        listLog.addTarget(self, action: #selector(loadLogList), for: .touchUpInside)
+        let dogLog = makeButton("看门狗", size: 15, weight: .medium, radius: 12, height: 42)
+        dogLog.addTarget(self, action: #selector(loadWatchdogLog), for: .touchUpInside)
+        let hostLog = makeButton("服务宿主", size: 15, weight: .medium, radius: 12, height: 42)
         hostLog.addTarget(self, action: #selector(loadHostLog), for: .touchUpInside)
-        let coreLog = makeButton("看 Core 日志", size: 15, weight: .medium, radius: 12, height: 42)
-        coreLog.addTarget(self, action: #selector(loadCoreLog), for: .touchUpInside)
-        let row2 = UIStackView(arrangedSubviews: [ttsLog, hostLog, coreLog])
+        let row2 = UIStackView(arrangedSubviews: [listLog, dogLog, hostLog])
         row2.axis = .horizontal
         row2.distribution = .fillEqually
         row2.spacing = 10
@@ -1071,9 +1071,24 @@ final class DiagnosticsController: UIViewController {
         refresh()
     }
 
-    @objc private func loadTtsLog() { loadRemoteLog("rtstt-tts.err.log", title: "后端 TTS 错误") }
-    @objc private func loadHostLog() { loadRemoteLog("service-host.log", title: "后端服务宿主") }
-    @objc private func loadCoreLog() { loadRemoteLog("service-core.err.log", title: "后端 Core 错误") }
+    @objc private func loadWatchdogLog() { loadRemoteLog("watchdog.log", title: "看门狗") }
+    @objc private func loadHostLog() { loadRemoteLog("service-host.log", title: "服务宿主") }
+
+    /// 先看后端到底有哪些日志文件，别猜文件名
+    @objc private func loadLogList() {
+        text.text = "正在取后端日志列表…"
+        Backend.shared.logsList { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.text.text = "取不到日志列表：\(error.localizedDescription)"
+                case .success(let lines):
+                    self.text.text = lines.isEmpty ? "后端没有可读的日志文件。" : lines.joined(separator: "\n")
+                }
+            }
+        }
+    }
 
     /// 直接看远端后端日志的尾部，判断朗读请求到底走到了哪一步
     private func loadRemoteLog(_ name: String, title: String) {
