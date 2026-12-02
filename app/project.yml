@@ -18,8 +18,8 @@ settings:
     ENABLE_BITCODE: "NO"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: "NO"
     GCC_TREAT_WARNINGS_AS_ERRORS: "NO"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.1.1"
+    CURRENT_PROJECT_VERSION: "2"
 
 targets:
   YiKouDai:
@@ -27,6 +27,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Resources
     scheme: {}
     info:
       path: YiKouDai/Info.plist
@@ -59,3 +60,4 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.laoda.yikoudai
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

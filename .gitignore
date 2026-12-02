@@ -4,4 +4,5 @@ out/
 xcuserdata/
 .DS_Store
 *.jpg
-*.png
+# 根目录的图片是参考图，不进仓库；工程里 app/Resources 下的图标要进
+/*.png
