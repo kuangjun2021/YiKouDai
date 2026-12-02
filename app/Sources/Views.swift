@@ -328,8 +328,6 @@ final class MainController: UIViewController {
     private let powerButton = UIButton(type: .system)
     private let mePane = TurnPaneView(frame: .zero)
     private let themPane = TurnPaneView(frame: .zero)
-    private let displayBar = UIStackView()
-    private var colorDots: [UIButton] = []
     private let flipButton = UIButton(type: .system)
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
@@ -392,13 +390,7 @@ final class MainController: UIViewController {
         width.isActive = true
         meterWidth = width
 
-        // 工具行只留字号字色，右对齐
-        let toolsGap = UIView()
-        toolsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 30)
-        // 文字两边留出余量，别贴着胶囊边；高度收矮，对话区就能高一点
-        fontButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-        fontButton.addTarget(self, action: #selector(toggleDisplayBar), for: .touchUpInside)
+        // 翻转按钮固定在底部正中；字号字色已挪到 设置 → 显示
         flipButton.setTitle("翻转", for: .normal)
         flipButton.setTitleColor(.ykBg, for: .normal)
         flipButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -407,12 +399,6 @@ final class MainController: UIViewController {
         flipButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         flipButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
-        let tools = UIStackView(arrangedSubviews: [toolsGap, fontButton])
-        tools.axis = .horizontal
-        tools.alignment = .center
-        tools.spacing = 10
-
-        buildDisplayBar()
 
         // 上下两个对话区：上半是我说的（可翻转），下半是对方说的（不翻）
         mePane.titleLabel.text = "我 → 对面"
@@ -488,7 +474,7 @@ final class MainController: UIViewController {
         alertLabel.lineBreakMode = .byTruncatingTail
         alertLabel.isHidden = true
 
-        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, mePane, themPane, actionsRow, buttons, bottomRow, alertLabel])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, mePane, themPane, actionsRow, buttons, bottomRow, alertLabel])
         // 两块对话区一样高；等它们都进 stack 有共同父视图后再激活
         mePane.heightAnchor.constraint(equalTo: themPane.heightAnchor).isActive = true
         stack.axis = .vertical
@@ -518,39 +504,6 @@ final class MainController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         navigationController?.setNavigationBarHidden(false, animated: animated)
-    }
-
-    /// 字号和字色那一行，平时藏着
-    private func buildDisplayBar() {
-        displayBar.axis = .horizontal
-        displayBar.alignment = .center
-        displayBar.spacing = 10
-        displayBar.isHidden = true
-        displayBar.addArrangedSubview(makeLabel("字号", size: 14, color: .ykMuted))
-        let smaller = makeButton("A-", size: 16, weight: .semibold, radius: 12, height: 36)
-        smaller.addTarget(self, action: #selector(fontSmaller), for: .touchUpInside)
-        let bigger = makeButton("A+", size: 16, weight: .semibold, radius: 12, height: 36)
-        bigger.addTarget(self, action: #selector(fontLarger), for: .touchUpInside)
-        displayBar.addArrangedSubview(smaller)
-        displayBar.addArrangedSubview(bigger)
-        displayBar.setCustomSpacing(22, after: bigger)
-        displayBar.addArrangedSubview(makeLabel("字色", size: 14, color: .ykMuted))
-        for (index, hex) in UIColor.ykTextColors.enumerated() {
-            let dot = UIButton(type: .custom)
-            dot.backgroundColor = UIColor.ykHex(hex)
-            dot.layer.cornerRadius = 12
-            dot.layer.borderWidth = 2
-            dot.layer.borderColor = UIColor.clear.cgColor
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.tag = index
-            NSLayoutConstraint.activate([
-                dot.widthAnchor.constraint(equalToConstant: 24),
-                dot.heightAnchor.constraint(equalToConstant: 24),
-            ])
-            dot.addTarget(self, action: #selector(pickColor(_:)), for: .touchUpInside)
-            colorDots.append(dot)
-            displayBar.addArrangedSubview(dot)
-        }
     }
 
     // MARK: 刷新
@@ -606,9 +559,6 @@ final class MainController: UIViewController {
                         who: .them, spokenLang: spoken, showOriginal: true,
                         scale: scale, textColor: textColor,
                         placeholder: "按下面的“对方说”开始")
-        for dot in colorDots {
-            dot.layer.borderColor = UIColor.ykTextColors[dot.tag] == model.cardTextColor ? UIColor.ykFg.cgColor : UIColor.clear.cgColor
-        }
     }
 
     private func renderLog() {
@@ -665,27 +615,6 @@ final class MainController: UIViewController {
 
     @objc private func stopTapped() {
         Engine.shared.stopSpeaking()
-    }
-
-    @objc private func toggleDisplayBar() {
-        displayBar.isHidden.toggle()
-    }
-
-    @objc private func fontSmaller() { adjustFont(-0.15) }
-    @objc private func fontLarger() { adjustFont(0.15) }
-
-    private func adjustFont(_ delta: Double) {
-        let value = Settings.shared.model.cardFontScale + delta
-        Settings.shared.model.cardFontScale = max(0.7, min(2.2, value))
-        Settings.shared.save()
-        renderPanes()
-    }
-
-    @objc private func pickColor(_ sender: UIButton) {
-        guard UIColor.ykTextColors.indices.contains(sender.tag) else { return }
-        Settings.shared.model.cardTextColor = UIColor.ykTextColors[sender.tag]
-        Settings.shared.save()
-        renderPanes()
     }
 
     /// 只把上半区（我说的翻译）转半圈给对方看；下半区永远正着给我看。按钮本身不转
@@ -762,6 +691,7 @@ final class HelpController: UIViewController {
         · 每半区最新的完整显示，上一条压成一行；装不下时从旧的开始裁。
         · ▶ 重播：再放一遍最近一句译文；■ 停止：停止朗读。
         · “翻转”：只把上半区转 180° 给对面看，下半区不动。
+        · 字号和文字颜色在 设置 → 显示 里调，带实时预览。
         · 右上角“退出”：关掉后台保活省电，耳机键回到系统音乐；要用时点“开启”。
         """))
 
@@ -944,6 +874,9 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
+        stack.addArrangedSubview(makeNavRow("显示", "字号、文字颜色，带实时预览") { [weak self] in
+            self?.navigationController?.pushViewController(DisplayController(), animated: true)
+        })
         stack.addArrangedSubview(makeNavRow("连接", "后端地址和 Key") { [weak self] in
             self?.navigationController?.pushViewController(ConnectionController(firstRun: false), animated: true)
         })
@@ -956,6 +889,129 @@ final class SettingsHomeController: UIViewController {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         stack.addArrangedSubview(makeLabel("译口袋 \(version)（\(build)）", size: 13, color: .ykMuted))
+    }
+}
+
+// MARK: - 显示（字号 / 字色，带预览）
+
+/// 字号和字色从这里调，下面带实时预览
+final class DisplayController: UIViewController {
+    private let previewCard = UIView()
+    private let previewTag = makeLabel("我 · 中文", size: 12, color: .ykMuted)
+    private let previewMain = makeLabel("Kita akan makan di luar malam ini.", size: 26, color: .ykFg, weight: .semibold)
+    private let previewSub = makeLabel("We're going out to eat tonight.", size: 15, color: .ykFg)
+    private let previewOriginal = makeLabel("我：我们今天晚上去外面吃饭。", size: 13, color: .ykMuted)
+    private let scaleLabel = makeLabel("", size: 14, color: .ykMuted)
+    private var colorDots: [UIButton] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "显示"
+        view.backgroundColor = .ykBg
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("调字号和文字颜色，下面实时预览；调完自动保存。", size: 14, color: .ykMuted))
+
+        previewCard.backgroundColor = .ykMine
+        previewCard.layer.cornerRadius = 18
+        previewCard.layer.borderWidth = 1.5
+        previewCard.layer.borderColor = UIColor.ykAccent.withAlphaComponent(0.7).cgColor
+        let previewStack = UIStackView(arrangedSubviews: [previewTag, previewMain, previewSub, previewOriginal])
+        previewStack.axis = .vertical
+        previewStack.spacing = 4
+        previewStack.translatesAutoresizingMaskIntoConstraints = false
+        previewCard.addSubview(previewStack)
+        NSLayoutConstraint.activate([
+            previewStack.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 16),
+            previewStack.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -16),
+            previewStack.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 16),
+            previewStack.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -16),
+        ])
+        stack.addArrangedSubview(makeLabel("预览", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(previewCard)
+
+        // 字号
+        let smaller = makeButton("A-", size: 16, weight: .semibold, radius: 12, height: 36)
+        smaller.addTarget(self, action: #selector(fontSmaller), for: .touchUpInside)
+        let bigger = makeButton("A+", size: 16, weight: .semibold, radius: 12, height: 36)
+        bigger.addTarget(self, action: #selector(fontLarger), for: .touchUpInside)
+        let fontGap = UIView()
+        fontGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let fontRow = UIStackView(arrangedSubviews: [makeLabel("字号", size: 16, color: .ykFg), fontGap, smaller, scaleLabel, bigger])
+        fontRow.axis = .horizontal
+        fontRow.alignment = .center
+        fontRow.spacing = 10
+        stack.addArrangedSubview(fontRow)
+
+        // 文字颜色
+        let colorGap = UIView()
+        colorGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let colorRow = UIStackView(arrangedSubviews: [makeLabel("文字颜色", size: 16, color: .ykFg), colorGap])
+        colorRow.axis = .horizontal
+        colorRow.alignment = .center
+        colorRow.spacing = 8
+        for (index, hex) in UIColor.ykTextColors.enumerated() {
+            let dot = UIButton(type: .custom)
+            dot.backgroundColor = UIColor.ykHex(hex)
+            dot.layer.cornerRadius = 12
+            dot.layer.borderWidth = 2
+            dot.layer.borderColor = UIColor.clear.cgColor
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.tag = index
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: 24),
+                dot.heightAnchor.constraint(equalToConstant: 24),
+            ])
+            dot.addTarget(self, action: #selector(pickColor(_:)), for: .touchUpInside)
+            colorDots.append(dot)
+            colorRow.addArrangedSubview(dot)
+        }
+        stack.addArrangedSubview(colorRow)
+
+        let reset = makeButton("恢复默认（字号 100%、默认字色）", size: 15, weight: .medium, radius: 12, height: 44)
+        reset.addTarget(self, action: #selector(resetDisplay), for: .touchUpInside)
+        stack.addArrangedSubview(reset)
+
+        refreshPreview()
+    }
+
+    private func refreshPreview() {
+        let model = Settings.shared.model
+        let color = UIColor.ykHex(model.cardTextColor)
+        let scale = CGFloat(model.cardFontScale)
+        previewMain.font = .systemFont(ofSize: 26 * scale, weight: .semibold)
+        previewSub.font = .systemFont(ofSize: 15 * scale)
+        previewOriginal.font = .systemFont(ofSize: 13 * scale)
+        previewMain.textColor = color
+        previewSub.textColor = color.withAlphaComponent(0.9)
+        previewOriginal.textColor = .ykMuted
+        scaleLabel.text = String(format: "%.0f%%", scale * 100)
+        for dot in colorDots {
+            dot.layer.borderColor = UIColor.ykTextColors[dot.tag] == model.cardTextColor ? UIColor.ykFg.cgColor : UIColor.clear.cgColor
+        }
+    }
+
+    @objc private func fontSmaller() { adjustFont(-0.15) }
+    @objc private func fontLarger() { adjustFont(0.15) }
+
+    private func adjustFont(_ delta: Double) {
+        let value = Settings.shared.model.cardFontScale + delta
+        Settings.shared.model.cardFontScale = max(0.7, min(2.2, value))
+        Settings.shared.save()
+        refreshPreview()
+    }
+
+    @objc private func pickColor(_ sender: UIButton) {
+        guard UIColor.ykTextColors.indices.contains(sender.tag) else { return }
+        Settings.shared.model.cardTextColor = UIColor.ykTextColors[sender.tag]
+        Settings.shared.save()
+        refreshPreview()
+    }
+
+    @objc private func resetDisplay() {
+        Settings.shared.model.cardFontScale = 1.0
+        Settings.shared.model.cardTextColor = "#EAF0FA"
+        Settings.shared.save()
+        refreshPreview()
     }
 }
 
