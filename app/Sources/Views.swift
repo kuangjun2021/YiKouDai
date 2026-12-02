@@ -13,15 +13,16 @@ extension UIColor {
     /// 大字卡可以选的文字颜色
     static let ykTextColors = ["#EAF0FA", "#78D8D0", "#F5BA42", "#FFFFFF", "#FFB3A7", "#C5CCFF"]
 
-    /// 把 "#RRGGBB" 这样的写法变成颜色
+    /// 把 "#RRGGBB" 或 "#RRGGBBAA" 变成颜色；6 位自动补满不透明
     static func ykHex(_ hex: String) -> UIColor {
         var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("#") { text.removeFirst() }
+        if text.count == 6 { text += "FF" }
         guard text.count == 8, let value = UInt32(text, radix: 16) else { return .ykFg }
-        return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255,
-                       green: CGFloat((value >> 8) & 0xFF) / 255,
-                       blue: CGFloat(value & 0xFF) / 255,
-                       alpha: 1)
+        return UIColor(red: CGFloat((value >> 24) & 0xFF) / 255,
+                       green: CGFloat((value >> 16) & 0xFF) / 255,
+                       blue: CGFloat((value >> 8) & 0xFF) / 255,
+                       alpha: CGFloat(value & 0xFF) / 255)
     }
 }
 
@@ -491,8 +492,9 @@ final class MainController: UIViewController {
         NSLayoutConstraint.activate([
             // 整行真的往上贴：之前只收行高和间距、锚点没动，所以看不出上移
             stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            // 两边留白从 20 收到 10，对话面板整体加宽，文字离屏幕边仍有余量
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
             stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
         ])
         render()
