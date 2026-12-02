@@ -47,6 +47,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var pendingWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
     private var silenceWork: DispatchWorkItem?
+    private var routeWork: DispatchWorkItem?
     private var speakGuard: DispatchWorkItem?
     private var heardSpeech = false
     private var started = false
@@ -62,8 +63,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         started = true
         applySession()
         Capture.requestMicPermission { [weak self] granted in
-            guard let self = self, !granted else { return }
-            self.log("麦克风权限没开：设置 → 隐私与安全性 → 麦克风 → 译口袋")
+            guard let self = self else { return }
+            if granted {
+                // 权限刚给：再配一次，把热麦点着；万一之前已经空转过，重装一遍
+                self.applySession()
+                Capture.shared.restartEngine()
+            } else {
+                self.log("麦克风权限没开：设置 → 隐私与安全性 → 麦克风 → 译口袋")
+            }
         }
         registerKeys()
         publishNowPlaying()
@@ -90,7 +97,16 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             }
         }
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.log("音频设备变了：" + Capture.inputDescription())
+            guard let self = self else { return }
+            // 插拔麦/蓝牙切换会连着来几条通知，合一次处理；按新格式重装 tap
+            self.routeWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isDormant else { return }
+                Capture.shared.restartEngine()
+                self.log("音频设备变了：" + Capture.inputDescription())
+            }
+            self.routeWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
@@ -105,6 +121,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         guard !isDormant else { return }
         Capture.setupSession()
         SoundBoard.shared.startKeepingAlive()
+        // 前台时把麦克风点着：后台按键才能直接接上，不用新开录音
+        let hot = Capture.shared.arm()
+        log(hot ? "麦克风已保持待命（后台按键可用）" : "麦克风待命没开起来（可能是后台或没给权限）")
     }
 
     /// 按需启动：用完点“退出”，把后台保活关掉，手机不再发热
@@ -113,6 +132,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         isDormant = true
         abort(tone: nil)
         SoundBoard.shared.stopKeepingAlive()
+        // 先把热麦关掉，再放开音频会话
+        Capture.shared.shutdown()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         // 放开 Now Playing，耳机键回到系统音乐那边（老爹点退出后按键能放歌，就是这个状态）
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -126,8 +147,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         isDormant = false
         SoundBoard.shared.startKeepingAlive()
         Capture.setupSession()
+        let hot = Capture.shared.arm()
         publishNowPlaying()
-        log("已恢复，可以按耳机键了")
+        log(hot ? "已恢复，麦克风保持待命，可以按耳机键了" : "已恢复，但麦克风待命没开起来")
         onStateChange?(state)
     }
 

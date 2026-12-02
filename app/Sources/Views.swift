@@ -639,6 +639,7 @@ final class HelpController: UIViewController {
         stack.addArrangedSubview(section("怎么开始、怎么结束", """
         · 轻点“我说”或“对方说”开始听；说完再点同一个按钮（这时写着“说完了”）就结束。
         · 也可以按住按钮说话，松手就结束（对讲机式）。
+        · 手机放口袋、锁屏也能按键，前提是右上角显示“退出”（表示已开启），不是“未开启”。
         · 说完后一直没声音，到设定的秒数会自动结束；在 设置 首页“静音自动结束”里调，0 = 只能按键结束。
         · 正在听的时候按另一个按钮不会打断这一句。
         """))
@@ -680,8 +681,9 @@ final class HelpController: UIViewController {
         · 中文、英语、马来语的音色从后端读取，点一下切换，按“试听”听效果。
         """))
 
-        stack.addArrangedSubview(section("省电", """
-        · 不用时点右上角“退出”，App 不再占音频，手机不发热；下次用点“开启”。
+        stack.addArrangedSubview(section("省电与后台", """
+        · 开启时麦克风保持待命（顶部橙色点常亮），所以锁屏、装在口袋里按键也能直接触发；耗电会高一些。
+        · 长时间不用就点右上角“退出”，麦克风和后台保活都关掉，耳机键回到系统音乐；下次用点“开启”。
         """))
     }
 
@@ -928,6 +930,7 @@ final class MicController: UIViewController {
             button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
             button.addAction(UIAction { [weak self] _ in
                 Capture.selectInput(input)
+                Capture.shared.restartEngine()
                 self?.refresh()
             }, for: .touchUpInside)
             listStack.addArrangedSubview(button)
@@ -950,6 +953,7 @@ final class MicController: UIViewController {
                 Settings.shared.model.outputMode = value
                 Settings.shared.save()
                 Capture.setupSession()
+                Capture.shared.restartEngine()
                 self?.refresh()
             }, for: .touchUpInside)
             outputStack.addArrangedSubview(button)

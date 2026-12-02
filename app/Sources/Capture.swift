@@ -7,8 +7,13 @@ final class Capture {
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "yikoudai.capture")
     private var running = false
+    /// “开启”状态：麦克风引擎保持点着，后台按键才不用新开录音（iOS 不允许后台新开）
+    private var hot = false
+    /// 当前这一句是否在收音频；待命时引擎照转，但音频直接丢掉
+    private var active = false
     private var channel = 0
     private var inRate: Double = 16000
+    private var inChannels: AVAudioChannelCount = 1
     private var pending: [Float] = []
     private var pos: Double = 0
     private var frame: [Int16] = []
@@ -99,11 +104,49 @@ final class Capture {
 
     // MARK: - 录音
 
-    /// channel 是听第几个声道：0 是我，1 是对方
-    func start(channel: Int, onPacket: @escaping (Data) -> Void, onLevel: @escaping (Float) -> Void) throws {
-        stop()
-        let session = AVAudioSession.sharedInstance()
-        try session.setActive(true, options: [])
+    /// 前台时先把引擎点着。后台不允许新开录音，只能接着已经在跑的
+    @discardableResult
+    func arm() -> Bool {
+        hot = true
+        if running { return true }
+        do {
+            try beginEngine()
+            return true
+        } catch {
+            hot = false
+            print("热麦启动失败：\(error)")
+            return false
+        }
+    }
+
+    /// 真正关掉：退出/省电时用
+    func shutdown() {
+        hot = false
+        active = false
+        queue.sync {
+            onPacket = nil
+            onLevel = nil
+            pending.removeAll()
+            frame.removeAll()
+            pos = 0
+        }
+        stopEngine()
+    }
+
+    /// 路由变了（插拔麦、蓝牙切换）：按新格式重装 tap，别让引擎断掉
+    func restartEngine() {
+        guard hot else { return }
+        let wasActive = active
+        stopEngine()
+        do {
+            try beginEngine()
+            active = wasActive
+        } catch {
+            print("重开麦克风失败：\(error)")
+        }
+    }
+
+    private func beginEngine() throws {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -111,15 +154,8 @@ final class Capture {
                           userInfo: [NSLocalizedDescriptionKey: "拿不到麦克风：\(Self.inputDescription())"])
         }
         inRate = Double(format.sampleRate)
-        self.channel = channel < Int(format.channelCount) ? channel : 0
-        // 先等上一次 stop() 排的清理跑完，再挂新回调，否则新回调会被清掉
-        queue.sync {
-            pending.removeAll()
-            frame.removeAll()
-            pos = 0
-            self.onPacket = onPacket
-            self.onLevel = onLevel
-        }
+        inChannels = format.channelCount
+        input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
             self?.handle(buffer)
         }
@@ -134,19 +170,47 @@ final class Capture {
         running = true
     }
 
-    func stop() {
-        if running {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            running = false
+    private func stopEngine() {
+        guard running else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        running = false
+    }
+
+    /// 开始收这一句的音频。引擎没点着才现场开（只应在前台发生）
+    func start(channel: Int, onPacket: @escaping (Data) -> Void, onLevel: @escaping (Float) -> Void) throws {
+        hot = true
+        // 热麦已经在跑：不要再 setActive/重开引擎，后台做这些会被 iOS 拒
+        if !running || !engine.isRunning {
+            try AVAudioSession.sharedInstance().setActive(true, options: [])
+            try beginEngine()
         }
+        self.channel = channel < Int(inChannels) ? channel : 0
+        // 先等上一次 stop() 排的清理跑完，再挂新回调，否则新回调会被清掉
+        queue.sync {
+            pending.removeAll()
+            frame.removeAll()
+            pos = 0
+            self.onPacket = onPacket
+            self.onLevel = onLevel
+        }
+        active = true
+    }
+
+    /// 这一句结束：只停收音频，引擎保持点着（后台按键还要用）
+    func stop() {
+        active = false
         queue.async { [weak self] in
             self?.onPacket = nil
             self?.onLevel = nil
+            self?.pending.removeAll()
+            self?.frame.removeAll()
+            self?.pos = 0
         }
     }
 
     private func handle(_ buffer: AVAudioPCMBuffer) {
+        guard active else { return }
         guard let channels = buffer.floatChannelData else { return }
         let n = Int(buffer.frameLength)
         guard n > 0 else { return }
