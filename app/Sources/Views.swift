@@ -277,8 +277,8 @@ final class TurnPaneView: UIView {
                 content.addArrangedSubview(fullBlock(turn, who: who, spokenLang: spokenLang,
                                                      showOriginal: showOriginal, scale: scale, textColor: textColor))
             } else {
-                content.addArrangedSubview(compactLine(turn, who: who, spokenLang: spokenLang,
-                                                       scale: scale, textColor: textColor))
+                content.addArrangedSubview(olderBlock(turn, who: who, spokenLang: spokenLang,
+                                                      scale: scale, textColor: textColor))
             }
         }
         setNeedsLayout()
@@ -302,22 +302,16 @@ final class TurnPaneView: UIView {
         return stack
     }
 
-    private func compactLine(_ turn: Engine.Turn, who: Engine.Who, spokenLang: String,
-                             scale: CGFloat, textColor: UIColor) -> UILabel {
+    /// 旧消息：完整换行显示，字号比最新一条小一点，不再截成一行
+    private func olderBlock(_ turn: Engine.Turn, who: Engine.Who, spokenLang: String,
+                            scale: CGFloat, textColor: UIColor) -> UIView {
         let text = texts(turn, who: who, spokenLang: spokenLang)
-        let line = NSMutableAttributedString(string: text.tag + "  ", attributes: [
-            .font: UIFont.systemFont(ofSize: 11),
-            .foregroundColor: UIColor.ykMuted,
-        ])
-        line.append(NSAttributedString(string: text.main, attributes: [
-            .font: UIFont.systemFont(ofSize: 15 * scale),
-            .foregroundColor: textColor,
-        ]))
-        let label = UILabel()
-        label.attributedText = line
-        label.numberOfLines = 1
-        label.lineBreakMode = .byTruncatingTail
-        return label
+        let tag = makeLabel(text.tag, size: 11, color: .ykMuted)
+        let main = makeLabel(text.main, size: 20 * scale, color: textColor)
+        let stack = UIStackView(arrangedSubviews: [tag, main])
+        stack.axis = .vertical
+        stack.spacing = 3
+        return stack
     }
 
     private func texts(_ turn: Engine.Turn, who: Engine.Who,
