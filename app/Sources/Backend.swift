@@ -308,14 +308,29 @@ final class Backend {
             "terms": terms,
         ]
         let started = Date()
-        send(authorizedRequest("/v1/tts", method: "POST", body: body, timeout: timeout)) { result in
-            switch result {
-            case .failure(let error):
-                done(.failure(error))
-            case .success(let data):
-                done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
-            }
+        var request = authorizedRequest("/v1/tts", method: "POST", body: body, timeout: timeout)
+        // 朗读响应有几十 KB，走代理时复用连接容易卡；单独一条连接，要完就关
+        request?.setValue("close", forHTTPHeaderField: "Connection")
+        guard let finalRequest = request else {
+            done(.failure(BackendError.notConfigured))
+            return
         }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 5
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: config)
+        session.dataTask(with: finalRequest) { data, response, error in
+            session.finishTasksAndInvalidate()
+            if let error = error { done(.failure(error)); return }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data = data else { done(.failure(BackendError.empty)); return }
+            guard (200..<300).contains(code) else {
+                done(.failure(BackendError.http(code, String(data: data, encoding: .utf8) ?? "")))
+                return
+            }
+            done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
+        }.resume()
     }
 
     /// 后端有哪些日志能读（只读）

@@ -55,7 +55,7 @@ private func makeLink(_ title: String) -> UIButton {
     button.setTitle(title, for: .normal)
     button.setTitleColor(.ykAccent, for: .normal)
     button.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
-    button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    button.heightAnchor.constraint(equalToConstant: 32).isActive = true
     return button
 }
 
@@ -171,7 +171,7 @@ final class MainController: UIViewController {
     private static let hint = "说明：播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 重读，连按两下 = 取消。说完再按一下同一个键就结束。"
 
     private let stateDot = UIView()
-    private let stateLabel = makeLabel("待命", size: 26, color: .ykFg, weight: .semibold, lines: 1)
+    private let stateLabel = makeLabel("待命", size: 24, color: .ykFg, weight: .semibold, lines: 1)
     private let meterBack = UIView()
     private let meterFill = UIView()
     private var meterWidth: NSLayoutConstraint?
@@ -204,8 +204,8 @@ final class MainController: UIViewController {
         stateDot.layer.cornerRadius = 6
         stateDot.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            stateDot.widthAnchor.constraint(equalToConstant: 12),
-            stateDot.heightAnchor.constraint(equalToConstant: 12),
+            stateDot.widthAnchor.constraint(equalToConstant: 10),
+            stateDot.heightAnchor.constraint(equalToConstant: 10),
         ])
         stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let stateRow = UIStackView(arrangedSubviews: [stateDot, stateLabel])
@@ -221,7 +221,7 @@ final class MainController: UIViewController {
         powerButton.setTitle("退出", for: .normal)
         powerButton.setTitleColor(.ykAccent, for: .normal)
         powerButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
-        powerButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        powerButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         powerButton.addTarget(self, action: #selector(togglePower), for: .touchUpInside)
         let topRow = UIStackView(arrangedSubviews: [stateRow, linkGap, historyLink, settingsLink, powerButton])
         topRow.axis = .horizontal
@@ -274,9 +274,11 @@ final class MainController: UIViewController {
         card.heightAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let replayButton = makeButton("▶ 重播", size: 13, weight: .medium, radius: 11, height: 30)
+        let replayButton = makeButton("▶ 重播", size: 14, weight: .medium, radius: 11, height: 32)
+        replayButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         replayButton.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
-        let stopButton = makeButton("■ 停止", size: 13, weight: .medium, radius: 11, height: 30)
+        let stopButton = makeButton("■ 停止", size: 14, weight: .medium, radius: 11, height: 32)
+        stopButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         stopButton.addTarget(self, action: #selector(stopTapped), for: .touchUpInside)
         actionsRow.axis = .horizontal
         actionsRow.alignment = .center
@@ -341,8 +343,8 @@ final class MainController: UIViewController {
 
         let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, foldRow, foldContainer])
         stack.axis = .vertical
-        stack.spacing = 8
-        stack.setCustomSpacing(2, after: topRow)
+        stack.spacing = 6
+        stack.setCustomSpacing(0, after: topRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -705,6 +707,16 @@ final class SettingsHomeController: UIViewController {
         view.backgroundColor = .ykBg
         let stack = makeForm(in: view)
         stack.addArrangedSubview(makeLabel("手机平时放口袋里，这里的东西设一次就行。", size: 14, color: .ykMuted))
+
+        // 翻译模式：每句手动，还是我方读完自动接对方
+        let modeControl = UISegmentedControl(items: ["每句手动", "自动接话"])
+        modeControl.selectedSegmentIndex = Settings.shared.model.autoFollow ? 1 : 0
+        modeControl.addAction(UIAction { _ in
+            Settings.shared.model.autoFollow = modeControl.selectedSegmentIndex == 1
+            Settings.shared.save()
+        }, for: .valueChanged)
+        stack.addArrangedSubview(makeRow("翻译模式", modeControl))
+        stack.addArrangedSubview(makeLabel("每句手动：只有你按了“我说/对方说”或耳机键才开始听；自动接话：我方读完自动听对方。", size: 13, color: .ykMuted))
         stack.addArrangedSubview(makeNavRow("麦克风", "现在用哪个麦，换一个，试音") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
