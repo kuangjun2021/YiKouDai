@@ -39,6 +39,10 @@ final class AsrSession {
     private var drainTimer: DispatchSourceTimer?
     private var guardTimer: DispatchSourceTimer?
     private var onResult: ((Result<Transcription, Error>) -> Void)?
+    // 后端 0.55 秒静音就切一段；这里把多段拼起来，等用户按键或我们自己的静音计时到点再交卷
+    private var segments: [(text: String, language: String, probability: Double)] = []
+    private var serverState = ""
+    private var pendingFinish = false
 
     /// queue 上的操作都走这里，避免几条线程同时改状态
     private func onQueue(_ block: @escaping (AsrSession) -> Void) {
@@ -80,16 +84,33 @@ final class AsrSession {
         }
     }
 
-    /// 说完了：把攒着的音频发完，再发 stop
+    /// 说完了：把攒着的音频发完，再发 stop；已经切好段就直接交卷
     func finish() {
         onQueue { s in
-            guard s.ready, !s.stopping else { return }
+            guard !s.stopping else { return }
             s.stopping = true
             s.drainTimer?.cancel()
-            while !s.outgoing.isEmpty { s.sendRaw(.data(s.outgoing.removeFirst())) }
-            s.sendRaw(.string(#"{"type":"stop"}"#))
-            s.arm(20, "识别") { $0.fail(BackendError.timeout("识别")) }
+            guard s.ready else {
+                // 还在连接/等 ready：记下来，ready 以后补发
+                s.pendingFinish = true
+                return
+            }
+            s.flushAndStop()
         }
+    }
+
+    private func flushAndStop() {
+        drainTimer?.cancel()
+        while !outgoing.isEmpty { sendRaw(.data(outgoing.removeFirst())) }
+        sendRaw(.string(#"{"type":"stop"}"#))
+        // 后端已经不在录音（上一段已终稿），再等也不会有 final，直接交卷
+        if !segments.isEmpty && serverState != "recording" {
+            complete()
+            return
+        }
+        // 最后一段还在识别里：有底子等 3 秒，一句都没有就等 20 秒
+        let wait: Double = segments.isEmpty ? 20 : 3
+        arm(wait, "识别") { $0.complete() }
     }
 
     /// 取消：不再回调结果，免得 Engine 把取消当成失败
@@ -140,13 +161,20 @@ final class AsrSession {
             guardTimer?.cancel()
             sendRaw(.string(#"{"type":"start"}"#))
             startDrain()
+            if pendingFinish { flushAndStop() }
+        case "status":
+            serverState = obj["state"] as? String ?? ""
         case "final":
             let display = obj["displayText"] as? String ?? ""
             let plain = obj["text"] as? String ?? ""
+            let text = (display.isEmpty ? plain : display).trimmingCharacters(in: .whitespacesAndNewlines)
             let language = obj["language"] as? String ?? ""
             let probability = (obj["languageProbability"] as? NSNumber)?.doubleValue ?? 0
-            let result = Transcription(text: display.isEmpty ? plain : display, language: language, probability: probability)
-            succeed(result)
+            if !text.isEmpty {
+                segments.append((text: text, language: language, probability: probability))
+            }
+            // 用户已经按结束了：这就是最后一段，交卷
+            if stopping { complete() }
         case "error":
             let message = obj["message"] as? String ?? "识别出错"
             fail(BackendError.server(message))
@@ -187,11 +215,29 @@ final class AsrSession {
         task?.send(message) { _ in }
     }
 
-    private func succeed(_ result: Transcription) {
+    /// 把攒下来的多段拼成一句交出去
+    private func complete() {
         guard !finished else { return }
+        guard !segments.isEmpty else {
+            fail(BackendError.timeout("识别"))
+            return
+        }
         finished = true
         stopTimers()
         close()
+        var text = ""
+        var language = ""
+        var probability: Double = 0
+        for segment in segments {
+            if !text.isEmpty {
+                // 中文直接接上；英语、马来语之间补一个空格
+                text += segment.language.lowercased() == "zh" ? "" : " "
+            }
+            text += segment.text
+            if !segment.language.isEmpty { language = segment.language }
+            probability = max(probability, segment.probability)
+        }
+        let result = Transcription(text: text, language: language, probability: probability)
         let callback = onResult
         onResult = nil
         callback?(.success(result))
@@ -383,6 +429,23 @@ final class Backend {
                 done(.failure(error))
             case .success(let data):
                 done(.success(String(data: data, encoding: .utf8) ?? ""))
+            }
+        }
+    }
+
+    /// 后端现在支持哪些音色（/v1/config 里的 voices）
+    func config(done: @escaping (Result<[String: [String]], Error>) -> Void) {
+        send(authorizedRequest("/v1/config", method: "GET", body: nil, timeout: 15)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let voices = obj["voices"] as? [String: [String]] else {
+                    done(.failure(BackendError.server("音色列表格式不对")))
+                    return
+                }
+                done(.success(voices))
             }
         }
     }

@@ -59,6 +59,19 @@ private func makeLink(_ title: String) -> UIButton {
     return button
 }
 
+/// 主页顶部的小按钮：字比重播按钮还小一点，底色和重播按钮一致
+private func makePillLink(_ title: String) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(.ykFg, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+    button.backgroundColor = .ykCard
+    button.layer.cornerRadius = 11
+    button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+    button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+    return button
+}
+
 private func makeRow(_ title: String, _ control: UIView) -> UIView {
     let label = makeLabel(title, size: 16, color: .ykFg)
     let stack = UIStackView(arrangedSubviews: [label, control])
@@ -168,7 +181,6 @@ final class RootController: UINavigationController {
 
 /// 状态行 + 工具行 + 拉满的大卡片 + 两个按钮。没有标题行，顶部直接拉满
 final class MainController: UIViewController {
-    private static let hint = "说明：播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 重读，连按两下 = 取消。说完再按一下同一个键就结束。"
 
     private let stateDot = UIView()
     private let stateLabel = makeLabel("待命", size: 24, color: .ykFg, weight: .semibold, lines: 1)
@@ -187,10 +199,7 @@ final class MainController: UIViewController {
     private let flipButton = UIButton(type: .system)
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
-    private let foldButton = UIButton(type: .system)
-    private let foldContainer = UIStackView()
     private let alertLabel = makeLabel("", size: 12, color: .ykAmber, lines: 1)
-    private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
     private let actionsRow = UIStackView()
     private var pressStart: [ObjectIdentifier: TimeInterval] = [:]
     /// 这一下是不是“从待命开始听”的那一下。第一下松手不能当成结束，后面再点一下才算
@@ -216,19 +225,22 @@ final class MainController: UIViewController {
         stateRow.spacing = 10
         let linkGap = UIView()
         linkGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let historyLink = makeLink("历史")
+        let historyLink = makePillLink("历史")
         historyLink.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
-        let settingsLink = makeLink("设置")
+        let settingsLink = makePillLink("设置")
         settingsLink.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
         powerButton.setTitle("退出", for: .normal)
-        powerButton.setTitleColor(.ykAccent, for: .normal)
-        powerButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .medium)
+        powerButton.setTitleColor(.ykFg, for: .normal)
+        powerButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        powerButton.backgroundColor = .ykCard
+        powerButton.layer.cornerRadius = 11
+        powerButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         powerButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         powerButton.addTarget(self, action: #selector(togglePower), for: .touchUpInside)
         let topRow = UIStackView(arrangedSubviews: [stateRow, linkGap, historyLink, settingsLink, powerButton])
         topRow.axis = .horizontal
         topRow.alignment = .center
-        topRow.spacing = 16
+        topRow.spacing = 8
 
         meterBack.backgroundColor = UIColor(white: 1, alpha: 0.12)
         meterBack.layer.cornerRadius = 3
@@ -246,7 +258,7 @@ final class MainController: UIViewController {
         width.isActive = true
         meterWidth = width
 
-        // 工具行固定在卡片外面：字号字色、翻转。翻转按钮要醒目，卡片转了它不转
+        // 工具行固定在卡片外面：字号字色。翻转按钮挪到底部“操作说明 / 对话记录”那一行
         let toolsGap = UIView()
         toolsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let fontButton = makeButton("Aa 字号字色", size: 14, weight: .medium, radius: 12, height: 36)
@@ -257,9 +269,9 @@ final class MainController: UIViewController {
         flipButton.backgroundColor = .ykAccent
         flipButton.layer.cornerRadius = 12
         flipButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-        flipButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        flipButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
-        let tools = UIStackView(arrangedSubviews: [makeLabel("当前这句", size: 13, color: .ykMuted), toolsGap, fontButton, flipButton])
+        let tools = UIStackView(arrangedSubviews: [makeLabel("当前这句", size: 13, color: .ykMuted), toolsGap, fontButton])
         tools.axis = .horizontal
         tools.alignment = .center
         tools.spacing = 10
@@ -317,12 +329,14 @@ final class MainController: UIViewController {
         buttons.distribution = .fillEqually
         buttons.spacing = 12
 
-        foldButton.setTitle("^ 说明", for: .normal)
-        foldButton.setTitleColor(.ykMuted, for: .normal)
-        foldButton.titleLabel?.font = .systemFont(ofSize: 12)
-        foldButton.contentHorizontalAlignment = .left
-        foldButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        foldButton.addTarget(self, action: #selector(toggleFold), for: .touchUpInside)
+        // 底部这一行：操作说明 / 翻转 / 最近一条出错提示 / 对话记录
+        let helpButton = UIButton(type: .system)
+        helpButton.setTitle("操作说明", for: .normal)
+        helpButton.setTitleColor(.ykAccent, for: .normal)
+        helpButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        helpButton.contentHorizontalAlignment = .left
+        helpButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        helpButton.addTarget(self, action: #selector(openHelp), for: .touchUpInside)
         alertLabel.textAlignment = .right
         alertLabel.lineBreakMode = .byTruncatingHead
         let foldGap = UIView()
@@ -330,20 +344,12 @@ final class MainController: UIViewController {
         let historySmall = makeLink("对话记录")
         historySmall.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
         historySmall.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
-        let foldRow = UIStackView(arrangedSubviews: [foldButton, foldGap, alertLabel, historySmall])
+        let foldRow = UIStackView(arrangedSubviews: [helpButton, flipButton, foldGap, alertLabel, historySmall])
         foldRow.axis = .horizontal
         foldRow.alignment = .center
         foldRow.spacing = 8
 
-        let hintLabel = makeLabel(MainController.hint, size: 12, color: .ykMuted)
-        logLine.lineBreakMode = .byTruncatingHead
-        foldContainer.axis = .vertical
-        foldContainer.spacing = 4
-        foldContainer.isHidden = true
-        foldContainer.addArrangedSubview(hintLabel)
-        foldContainer.addArrangedSubview(logLine)
-
-        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, foldRow, foldContainer])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, tools, displayBar, card, buttons, foldRow])
         stack.axis = .vertical
         stack.spacing = 6
         stack.setCustomSpacing(0, after: topRow)
@@ -506,8 +512,7 @@ final class MainController: UIViewController {
 
     private func renderLog() {
         let last = Engine.shared.logs.last ?? ""
-        logLine.text = last
-        // 出问题时在主页上直接亮出来，不用展开说明去翻
+        // 出问题时在主页上直接亮出来；完整日志在 设置 → 诊断
         if last.contains("失败") || last.contains("超时") || last.contains("没要回来") {
             alertLabel.text = last
         } else {
@@ -596,9 +601,8 @@ final class MainController: UIViewController {
         flipButton.setTitle(flipped ? "翻回来" : "翻转", for: .normal)
     }
 
-    @objc private func toggleFold() {
-        foldContainer.isHidden.toggle()
-        foldButton.setTitle(foldContainer.isHidden ? "^ 说明" : "v 收起", for: .normal)
+    @objc private func openHelp() {
+        navigationController?.pushViewController(HelpController(), animated: true)
     }
 
     /// 退出/开启：退出就是关掉后台保活，手机不再发热
@@ -617,6 +621,84 @@ final class MainController: UIViewController {
 
     @objc private func openSettings() {
         navigationController?.pushViewController(SettingsHomeController(), animated: true)
+    }
+}
+
+// MARK: - 操作说明
+
+/// 把各项操作按“开始/耳机/提示音/屏幕/设置”分开写清楚，别堆成一坨
+final class HelpController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "操作说明"
+        view.backgroundColor = .ykBg
+        let stack = makeForm(in: view)
+        stack.spacing = 20
+        stack.addArrangedSubview(makeLabel("手机放在口袋里也能用。下面按“开始、耳机、提示音、屏幕、设置”分开写。", size: 14, color: .ykMuted))
+
+        stack.addArrangedSubview(section("怎么开始、怎么结束", """
+        · 轻点“我说”或“对方说”开始听；说完再点同一个按钮（这时写着“说完了”）就结束。
+        · 也可以按住按钮说话，松手就结束（对讲机式）。
+        · 说完后一直没声音，到设定的秒数会自动结束；在 设置 首页“静音自动结束”里调，0 = 只能按键结束。
+        · 正在听的时候按另一个按钮不会打断这一句。
+        """))
+
+        stack.addArrangedSubview(section("耳机 / 遥控器", """
+        · 播放/暂停 = 我说；下一曲 = 对方说。
+        · 再按同一个键 = 结束这一句。
+        · 上一曲 = 重播上一句；连按两下 = 取消。
+        · 朗读中按任意键 = 停止朗读。
+        """))
+
+        stack.addArrangedSubview(section("提示音", """
+        · 高音一声 = 开始听我说
+        · 低音两声 = 开始听对方说
+        · 很轻一声 = 说完了，去识别
+        · 低而长 = 出错或没听清
+        · 轻响一下 = 这一句取消了
+        """))
+
+        stack.addArrangedSubview(section("屏幕上的按钮", """
+        · ▶ 重播：再放一遍刚才的译文；■ 停止：停止朗读。
+        · 点卡片也能重播；“翻转”把字转给对方看。
+        · 右上角“退出”：关掉后台保活省电，耳机键回到系统音乐；要用时点“开启”。
+        """))
+
+        stack.addArrangedSubview(section("翻译模式（设置首页）", """
+        · 每句手动：每次都要你按了才开始听（默认）。
+        · 自动接话：我说完并朗读完，自动接着听对方。
+        · 静音自动结束：说完后静音多少秒自动收尾；0 = 只能按键结束。
+        """))
+
+        stack.addArrangedSubview(section("声音设备（设置 → 声音设备）", """
+        · 录入：手机麦、Lightning 无线麦、蓝牙耳机麦，点哪个用哪个。
+        · 播放：自动（耳机/蓝牙音箱）或手机扬声器。
+        · 注意：选蓝牙耳机麦，耳机上的按键可能不能用；要按键就换回手机麦或 Lightning 麦。
+        """))
+
+        stack.addArrangedSubview(section("音色（设置 → 朗读）", """
+        · 中文、英语、马来语的音色从后端读取，点一下切换，按“试听”听效果。
+        """))
+
+        stack.addArrangedSubview(section("省电", """
+        · 不用时点右上角“退出”，App 不再占音频，手机不发热；下次用点“开启”。
+        """))
+    }
+
+    private func section(_ title: String, _ body: String) -> UIView {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 5
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.attributedText = NSAttributedString(string: body, attributes: [
+            .font: UIFont.systemFont(ofSize: 14),
+            .foregroundColor: UIColor.ykFg,
+            .paragraphStyle: paragraph,
+        ])
+        let stack = UIStackView(arrangedSubviews: [makeLabel(title, size: 16, color: .ykAccent, weight: .semibold), label])
+        stack.axis = .vertical
+        stack.spacing = 6
+        return stack
     }
 }
 
@@ -734,7 +816,30 @@ final class SettingsHomeController: UIViewController {
         }, for: .valueChanged)
         stack.addArrangedSubview(makeRow("翻译模式", modeControl))
         stack.addArrangedSubview(makeLabel("每句手动：只有你按了“我说/对方说”或耳机键才开始听；自动接话：我方读完自动听对方。", size: 13, color: .ykMuted))
-        stack.addArrangedSubview(makeNavRow("麦克风", "现在用哪个麦，换一个，试音") { [weak self] in
+
+        // 说完后静音多久自动结束；0 = 只能按键结束
+        let silenceValue = makeLabel("", size: 14, color: .ykMuted)
+        let silenceSlider = UISlider()
+        silenceSlider.minimumValue = 0
+        silenceSlider.maximumValue = 15
+        silenceSlider.value = Float(Settings.shared.model.silenceEnd)
+        silenceSlider.minimumTrackTintColor = .ykAccent
+        func refreshSilenceValue() {
+            let seconds = Int(round(silenceSlider.value))
+            silenceValue.text = seconds == 0 ? "不自动结束" : "\(seconds) 秒"
+        }
+        silenceSlider.addAction(UIAction { _ in
+            let seconds = Double(Int(round(silenceSlider.value)))
+            Settings.shared.model.silenceEnd = seconds
+            Settings.shared.save()
+            refreshSilenceValue()
+        }, for: .valueChanged)
+        refreshSilenceValue()
+        stack.addArrangedSubview(makeRow("静音自动结束", silenceValue))
+        stack.addArrangedSubview(silenceSlider)
+        stack.addArrangedSubview(makeLabel("说完后一直没声音，到点自动结束这一句；调到 0 就只按键结束。", size: 13, color: .ykMuted))
+
+        stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
         stack.addArrangedSubview(makeNavRow("连接", "后端地址和 Key") { [weak self] in
@@ -757,21 +862,26 @@ final class SettingsHomeController: UIViewController {
 final class MicController: UIViewController {
     private let currentLabel = makeLabel("", size: 15, color: .ykFg)
     private let listStack = UIStackView()
+    private let outputStack = UIStackView()
+    private let warningLabel = makeLabel("", size: 13, color: .ykAmber)
     private let levelLabel = makeLabel("", size: 14, color: .ykMuted)
+    private var picked: AVAudioSessionPortDescription?
     private var testing = false
     private var testWork: DispatchWorkItem?
     private var peak: Float = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "麦克风"
+        title = "声音设备"
         view.backgroundColor = .ykBg
         listStack.axis = .vertical
         listStack.spacing = 10
+        outputStack.axis = .vertical
+        outputStack.spacing = 10
         let stack = makeForm(in: view)
-        stack.addArrangedSubview(makeLabel("选哪个就用哪个。连上蓝牙耳机、或插上无线麦的接收器后，点“重新查找”，它会出现在下面。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("录入和播放分开选，点一下马上生效。", size: 14, color: .ykMuted))
         stack.addArrangedSubview(currentLabel)
-        stack.addArrangedSubview(makeLabel("可用的麦克风", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("用哪个麦录入", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
         let refreshButton = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
         refreshButton.addTarget(self, action: #selector(refresh), for: .touchUpInside)
@@ -780,6 +890,16 @@ final class MicController: UIViewController {
         testButton.addTarget(self, action: #selector(startTest), for: .touchUpInside)
         stack.addArrangedSubview(testButton)
         stack.addArrangedSubview(levelLabel)
+        stack.addArrangedSubview(warningLabel)
+
+        stack.addArrangedSubview(makeLabel("从哪放声音", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(outputStack)
+        let soundButton = makeButton("放一声试试", size: 17, weight: .medium, radius: 14, height: 48)
+        soundButton.addAction(UIAction { _ in
+            SoundBoard.shared.play(.startMe)
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(soundButton)
+        stack.addArrangedSubview(makeLabel("“自动”会跟着插着的耳机或连着的蓝牙音箱走；“手机扬声器”强制用手机外放。", size: 13, color: .ykMuted))
         refresh()
     }
 
@@ -789,13 +909,14 @@ final class MicController: UIViewController {
     }
 
     @objc private func refresh() {
-        currentLabel.text = "现在用的是：" + Capture.inputDescription()
+        currentLabel.text = "现在用的录入：" + Capture.inputDescription()
+        picked = Capture.pickedInput()
+
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let options = Capture.inputOptions()
         if options.isEmpty {
             listStack.addArrangedSubview(makeLabel("没有找到麦克风。去 设置 → 隐私与安全性 → 麦克风 看看有没有允许译口袋。", size: 15, color: .ykMuted))
         }
-        let picked = Capture.pickedInput()
         for input in options {
             let chosen = picked != nil && picked!.uid == input.uid
             let channels = input.channels?.count ?? 0
@@ -805,12 +926,33 @@ final class MicController: UIViewController {
                                     background: chosen ? .ykAccent : .ykCard, radius: 14, height: 50)
             button.contentHorizontalAlignment = .leading
             button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-            let input = input
             button.addAction(UIAction { [weak self] _ in
                 Capture.selectInput(input)
                 self?.refresh()
             }, for: .touchUpInside)
             listStack.addArrangedSubview(button)
+        }
+        let bt = picked?.portType.rawValue.uppercased().contains("BLUETOOTH") ?? false
+        warningLabel.text = bt ? "现在选的是蓝牙耳机麦：耳机上的播放/暂停键可能不能用；要按键就换回手机麦或 Lightning 麦。" : ""
+        warningLabel.isHidden = !bt
+
+        outputStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let mode = Settings.shared.model.outputMode
+        let outputs: [(String, String)] = [("自动（耳机 / 蓝牙音箱）", "auto"), ("手机扬声器", "speaker")]
+        for (title, value) in outputs {
+            let chosen = mode == value
+            let button = makeButton((chosen ? "✓  " : "") + title, size: 17, weight: .medium,
+                                    color: chosen ? .ykBg : .ykFg,
+                                    background: chosen ? .ykAccent : .ykCard, radius: 14, height: 50)
+            button.contentHorizontalAlignment = .leading
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+            button.addAction(UIAction { [weak self] _ in
+                Settings.shared.model.outputMode = value
+                Settings.shared.save()
+                Capture.setupSession()
+                self?.refresh()
+            }, for: .touchUpInside)
+            outputStack.addArrangedSubview(button)
         }
     }
 
@@ -957,6 +1099,13 @@ final class SpeechController: UIViewController {
     private let autoFollowSwitch = UISwitch()
     private let termsSwitch = UISwitch()
     private let resultLabel = makeLabel("", size: 14, color: .ykMuted)
+    private let voiceStack = UIStackView()
+    private let voiceHint = makeLabel("", size: 13, color: .ykMuted)
+    private var voiceOptions: [String: [String]] = [
+        "zh": ["huayan", "huayanlow", "chaowen", "xiaoya"],
+        "en": ["lessac", "lessaclow", "amy", "ryan", "ryanlow", "joe", "danny"],
+        "ms": ["idayu", "husein", "mms"],
+    ]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -978,6 +1127,14 @@ final class SpeechController: UIViewController {
         stack.addArrangedSubview(makeRow("语速", rateControl))
         stack.addArrangedSubview(makeRow("我说完自动接着听对方", autoFollowSwitch))
         stack.addArrangedSubview(makeRow("翻译时套用术语库", termsSwitch))
+
+        stack.addArrangedSubview(makeLabel("音色", size: 13, color: .ykMuted))
+        voiceStack.axis = .vertical
+        voiceStack.spacing = 8
+        stack.addArrangedSubview(voiceStack)
+        stack.addArrangedSubview(voiceHint)
+        buildVoiceRows()
+
         stack.addArrangedSubview(makeLabel("试听：点一下就出声，顺便看后端要几秒", size: 13, color: .ykMuted))
         let row = UIStackView()
         row.axis = .horizontal
@@ -991,6 +1148,7 @@ final class SpeechController: UIViewController {
         }
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(resultLabel)
+        loadVoices()
     }
 
     @objc private func changed() {
@@ -1008,6 +1166,70 @@ final class SpeechController: UIViewController {
         Engine.shared.previewSpeech(lang: lang) { [weak self] text in
             self?.resultLabel.text = text
         }
+    }
+
+    /// 从后端 /v1/config 拿音色列表；拿不到就用内置的
+    private func loadVoices() {
+        voiceHint.text = "正在从后端取音色…"
+        Backend.shared.config { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.voiceHint.text = "取不到后端音色，先用内置列表（\(error.localizedDescription)）"
+                case .success(let voices):
+                    for (lang, list) in voices where !list.isEmpty {
+                        self.voiceOptions[lang] = list
+                    }
+                    self.voiceHint.text = "音色列表来自后端；点“试听”听效果。"
+                }
+                self.buildVoiceRows()
+            }
+        }
+    }
+
+    private func buildVoiceRows() {
+        voiceStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let model = Settings.shared.model
+        let rows: [(String, String, String)] = [
+            ("中文音色", "zh", model.voiceZh),
+            ("英语音色", "en", model.voiceEn),
+            ("马来语音色", "ms", model.voiceMs),
+        ]
+        for (title, lang, current) in rows {
+            let button = makeButton(current, size: 15, weight: .medium, radius: 11, height: 34)
+            button.contentHorizontalAlignment = .trailing
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+            button.addAction(UIAction { [weak self] _ in self?.chooseVoice(lang) }, for: .touchUpInside)
+            voiceStack.addArrangedSubview(makeRow(title, button))
+        }
+    }
+
+    private func chooseVoice(_ lang: String) {
+        let list = voiceOptions[lang] ?? []
+        guard !list.isEmpty else { voiceHint.text = "还没拿到音色列表"; return }
+        let sheet = UIAlertController(title: Engine.langName(lang) + "音色", message: "点一个就用它", preferredStyle: .actionSheet)
+        for voice in list {
+            sheet.addAction(UIAlertAction(title: voice, style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                var model = Settings.shared.model
+                switch lang {
+                case "zh": model.voiceZh = voice
+                case "ms": model.voiceMs = voice
+                default: model.voiceEn = voice
+                }
+                Settings.shared.model = model
+                Settings.shared.save()
+                self.buildVoiceRows()
+                self.voiceHint.text = "已选 \(voice)，按下面“\(Engine.langName(lang))”试听"
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = voiceStack
+            pop.sourceRect = voiceStack.bounds
+        }
+        present(sheet, animated: true)
     }
 }
 

@@ -25,6 +25,14 @@ final class Settings {
         var speechThreshold: Float = 0.03
         // 按键后多久没人说话就取消（秒）
         var idleTimeout: Double = 10
+        // 说完后静音多少秒自动结束；0 = 不自动结束，只能按键结束
+        var silenceEnd: Double = 5
+        // 播放走哪：auto = 跟着耳机/蓝牙音箱，speaker = 强制手机扬声器
+        var outputMode = "auto"
+        // 每种语言用的音色（后端 /v1/config 里的名字）
+        var voiceZh = "huayan"
+        var voiceEn = "lessac"
+        var voiceMs = "idayu"
         // 我方译文读哪种：auto 跟随对方上一句，或固定 ms / en
         var theirLanguage = "auto"
         // 语速：slow / normal / fast
@@ -49,6 +57,11 @@ final class Settings {
             if let v = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) { schemaVersion = v }
             if let v = try c.decodeIfPresent(Float.self, forKey: .speechThreshold) { speechThreshold = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .idleTimeout) { idleTimeout = v }
+            if let v = try c.decodeIfPresent(Double.self, forKey: .silenceEnd) { silenceEnd = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .outputMode) { outputMode = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .voiceZh) { voiceZh = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .voiceEn) { voiceEn = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .voiceMs) { voiceMs = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .theirLanguage) { theirLanguage = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .speechRate) { speechRate = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }

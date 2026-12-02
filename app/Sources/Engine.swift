@@ -46,6 +46,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var lastPress: [Key: Double] = [:]
     private var pendingWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
+    private var silenceWork: DispatchWorkItem?
     private var speakGuard: DispatchWorkItem?
     private var heardSpeech = false
     private var started = false
@@ -241,6 +242,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             return
         }
         heardSpeech = false
+        silenceWork?.cancel()
         // 上一回合的识别对象已经用完，先清掉，免得提示音期间点结束时拿到旧连接
         asr = nil
         let listening: State = who == .me ? State.listeningMe : State.listeningThem
@@ -294,7 +296,24 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     private func feed(_ level: Float) {
         onLevel?(level)
-        if !heardSpeech && level > Settings.shared.model.speechThreshold { heardSpeech = true }
+        if level > Settings.shared.model.speechThreshold {
+            if !heardSpeech { heardSpeech = true }
+            scheduleSilenceEnd()
+        }
+    }
+
+    /// 说过话以后，静音到设定秒数就自动结束这一句。0 = 不自动结束
+    private func scheduleSilenceEnd() {
+        let seconds = Settings.shared.model.silenceEnd
+        guard seconds > 0 else { return }
+        silenceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.state == .listeningMe || self.state == .listeningThem else { return }
+            self.log("静音 \(Int(seconds)) 秒，自动结束")
+            self.finishListening()
+        }
+        silenceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     /// 屏幕按钮松开（按住说话）：立刻结束这一句，不等双击窗口
@@ -308,7 +327,13 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     /// 说完了：停录音，等识别结果
     private func finishListening() {
         idleWork?.cancel()
+        silenceWork?.cancel()
         Capture.shared.stop()
+        guard heardSpeech else {
+            // 一句都没听到，别去等 20 秒识别
+            abort(tone: .cancelled)
+            return
+        }
         guard let session = asr else {
             // 提示音还没放完就点了结束：这一句直接收掉，别卡在“识别中”
             abort(tone: .cancelled)
@@ -483,6 +508,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     /// 这一回合不要了：停录音、停识别，回到待命。tone 传 nil 就不出声
     private func abort(tone: SoundBoard.Tone?) {
         idleWork?.cancel()
+        silenceWork?.cancel()
         Capture.shared.stop()
         asr?.cancel()
         asr = nil
@@ -630,10 +656,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     }
 
     private static func voice(for lang: String) -> String {
+        let model = Settings.shared.model
         switch lang {
-        case "zh": return "huayan"
-        case "ms": return "idayu"
-        default: return "lessac"
+        case "zh": return model.voiceZh.isEmpty ? "huayan" : model.voiceZh
+        case "ms": return model.voiceMs.isEmpty ? "idayu" : model.voiceMs
+        default: return model.voiceEn.isEmpty ? "lessac" : model.voiceEn
         }
     }
 

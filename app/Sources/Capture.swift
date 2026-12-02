@@ -24,10 +24,10 @@ final class Capture {
     static func setupSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // 只留 A2DP：让蓝牙耳机/音箱留在媒体模式，耳机上的播放/暂停键才会作为媒体键送进来。
-            // 不要 .allowBluetooth（HFP）：那会把耳机拉进通话模式，耳机键就失灵了。
+            // 允许 HFP 只是为了“蓝牙耳机麦克风”能出现在列表里；自动挑麦时蓝牙排在最后，
+            // 不主动选它，耳机就留在 A2DP，播放/暂停键才不会被通话模式吃掉。
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.allowBluetoothA2DP, .defaultToSpeaker])
+                                    options: [.allowBluetoothA2DP, .allowBluetooth, .defaultToSpeaker])
         } catch {
             try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         }
@@ -35,6 +35,12 @@ final class Capture {
             try? session.setPreferredInput(picked)
         }
         try? session.setActive(true, options: [])
+        // 播放设备：auto 跟着耳机/蓝牙音箱走；speaker 强制手机扬声器
+        if Settings.shared.model.outputMode == "speaker" {
+            try? session.overrideOutputAudioPort(.speaker)
+        } else {
+            try? session.overrideOutputAudioPort(.none)
+        }
     }
 
     /// 手机现在能给的麦克风
@@ -62,13 +68,13 @@ final class Capture {
         return inputs.min { rank($0) < rank($1) }
     }
 
-    /// 自动挑的顺序：插线的无线麦接收器优先，其次有线耳机、蓝牙耳机，最后才是手机自带的麦
+    /// 自动挑的顺序：插线的无线麦接收器优先，其次有线耳机、手机自带麦，最后才是蓝牙耳机麦
     private static func rank(_ input: AVAudioSessionPortDescription) -> Int {
         let type = input.portType.rawValue.uppercased()
         if type.contains("USB") { return 0 }
         if input.portType == .headsetMic { return 1 }
-        if type.contains("BLUETOOTH") { return 2 }
-        if input.portType == .builtInMic { return 4 }
+        if input.portType == .builtInMic { return 2 }
+        if type.contains("BLUETOOTH") { return 4 }
         return 3
     }
 
