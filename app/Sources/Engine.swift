@@ -814,6 +814,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         if !isDormant { publishNowPlaying() }
     }
 
+    /// 给设置页写一条诊断日志
+    func note(_ line: String) { log(line) }
+
     private func log(_ line: String) {
         logs.append("[\(Self.clock.string(from: Date()))] \(line)")
         if logs.count > 80 { logs.removeFirst(logs.count - 80) }

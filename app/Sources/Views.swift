@@ -877,7 +877,12 @@ final class SettingsHomeController: UIViewController {
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
         stack.addArrangedSubview(makeNavRow("耳机手势", "双击/三击分别管我说还是对方说") { [weak self] in
-            self?.navigationController?.pushViewController(GestureController(), animated: true)
+            Engine.shared.note("点击耳机手势")
+            // 等这一下触摸处理完再推，且不开动画，避免标题出来了、页面卡在转场里
+            DispatchQueue.main.async {
+                let vc = GestureController()
+                self?.navigationController?.pushViewController(vc, animated: false)
+            }
         })
         stack.addArrangedSubview(makeNavRow("显示", "字号、文字颜色，带实时预览") { [weak self] in
             self?.navigationController?.pushViewController(DisplayController(), animated: true)
@@ -1036,6 +1041,7 @@ final class GestureController: UIViewController {
         super.viewDidLoad()
         title = "耳机手势"
         view.backgroundColor = .ykBg
+        Engine.shared.note("打开耳机手势页")
         let model = Settings.shared.model
         doubleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureDoubleAction) ?? 0)
         tripleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureTripleAction) ?? 1)
@@ -1064,6 +1070,11 @@ final class GestureController: UIViewController {
         stack.addArrangedSubview(reset)
 
         updateMappingLabel()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        Engine.shared.note("耳机手势页显示")
     }
 
     override func viewWillDisappear(_ animated: Bool) {
