@@ -189,22 +189,23 @@ final class MainController: UIViewController {
     private let themButton = UIButton(type: .system)
     private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
     private var flipped = false
+    private var historyItem = UIBarButtonItem()
+    private var settingsItem = UIBarButtonItem()
+    private var powerItem = UIBarButtonItem()
+    private let foldButton = UIButton(type: .system)
+    private let foldContainer = UIStackView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .ykBg
 
-        let title = makeLabel("译口袋", size: 22, color: .ykFg, weight: .semibold, lines: 1)
-        let historyButton = makeLink("历史")
-        historyButton.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
-        let settingsButton = makeLink("设置")
-        settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
-        let gap = UIView()
-        gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let top = UIStackView(arrangedSubviews: [title, gap, historyButton, settingsButton])
-        top.axis = .horizontal
-        top.alignment = .center
-        top.spacing = 18
+        // 顶栏直接用系统的导航栏，不再自己画一行，省地方
+        navigationItem.title = "译口袋"
+        navigationItem.largeTitleDisplayMode = .never
+        historyItem = UIBarButtonItem(title: "历史", style: .plain, target: self, action: #selector(openHistory))
+        settingsItem = UIBarButtonItem(title: "设置", style: .plain, target: self, action: #selector(openSettings))
+        powerItem = UIBarButtonItem(title: "退出", style: .plain, target: self, action: #selector(togglePower))
+        navigationItem.rightBarButtonItems = [powerItem, settingsItem, historyItem]
 
         stateDot.backgroundColor = .ykMuted
         stateDot.layer.cornerRadius = 6
@@ -302,8 +303,20 @@ final class MainController: UIViewController {
 
         let hintLabel = makeLabel(MainController.hint, size: 12, color: .ykMuted)
         logLine.lineBreakMode = .byTruncatingHead
+        // 说明和最近一条日志默认收起来，点 ^ 才展开，省屏幕
+        foldButton.setTitle("^ 说明", for: .normal)
+        foldButton.setTitleColor(.ykMuted, for: .normal)
+        foldButton.titleLabel?.font = .systemFont(ofSize: 12)
+        foldButton.contentHorizontalAlignment = .left
+        foldButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        foldButton.addTarget(self, action: #selector(toggleFold), for: .touchUpInside)
+        foldContainer.axis = .vertical
+        foldContainer.spacing = 4
+        foldContainer.isHidden = true
+        foldContainer.addArrangedSubview(hintLabel)
+        foldContainer.addArrangedSubview(logLine)
 
-        let stack = UIStackView(arrangedSubviews: [top, stateRow, meterBack, tools, displayBar, card, previousButton, buttons, hintLabel, logLine])
+        let stack = UIStackView(arrangedSubviews: [stateRow, meterBack, tools, displayBar, card, previousButton, buttons, foldButton, foldContainer])
         stack.axis = .vertical
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -361,8 +374,23 @@ final class MainController: UIViewController {
     // MARK: 刷新
 
     private func render() {
+        if Engine.shared.isDormant {
+            stateLabel.text = "已停止（省电）"
+            stateDot.backgroundColor = .ykMuted
+            powerItem.title = "恢复"
+            meButton.setTitle("我说", for: .normal)
+            themButton.setTitle("对方说", for: .normal)
+            meButton.backgroundColor = .ykCard
+            meButton.setTitleColor(.ykFg, for: .normal)
+            themButton.backgroundColor = .ykCard
+            themButton.setTitleColor(.ykFg, for: .normal)
+            renderCard()
+            renderLog()
+            return
+        }
         let state = Engine.shared.state
         stateLabel.text = state.rawValue
+        powerItem.title = "退出"
         switch state {
         case .idle: stateDot.backgroundColor = .ykMuted
         case .listeningMe: stateDot.backgroundColor = .ykAccent
@@ -511,6 +539,21 @@ final class MainController: UIViewController {
             self.card.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
         }
         flipButton.setTitle(flipped ? "翻回来" : "翻转给对方看", for: .normal)
+    }
+
+    @objc private func toggleFold() {
+        foldContainer.isHidden.toggle()
+        foldButton.setTitle(foldContainer.isHidden ? "^ 说明" : "v 收起", for: .normal)
+    }
+
+    /// 退出/恢复：退出就是关掉后台保活，手机不再发热
+    @objc private func togglePower() {
+        if Engine.shared.isDormant {
+            Engine.shared.wake()
+        } else {
+            Engine.shared.sleep()
+        }
+        render()
     }
 
     @objc private func openHistory() {

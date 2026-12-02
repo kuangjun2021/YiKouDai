@@ -293,8 +293,9 @@ final class Backend {
         }
     }
 
-    /// 向后端要一段声音。后端第一次合成某种语言可能要现场准备，所以等得久一点：90 秒
+    /// 向后端要一段声音。后端第一次合成某种语言可能要现场准备，所以默认等得久一点
     func tts(text: String, lang: String, voice: String, rate: Int, terms: Bool,
+             timeout: TimeInterval = 90,
              done: @escaping (Result<Speech, Error>) -> Void) {
         let body: [String: Any] = [
             "lang": lang,
@@ -307,7 +308,7 @@ final class Backend {
             "terms": terms,
         ]
         let started = Date()
-        send(authorizedRequest("/v1/tts", method: "POST", body: body, timeout: 90)) { result in
+        send(authorizedRequest("/v1/tts", method: "POST", body: body, timeout: timeout)) { result in
             switch result {
             case .failure(let error):
                 done(.failure(error))

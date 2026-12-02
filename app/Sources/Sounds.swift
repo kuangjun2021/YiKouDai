@@ -53,6 +53,12 @@ final class SoundBoard {
         keeper = player
     }
 
+    /// 关掉保活：退出/省电时用，App 不再占着音频，也就不发热
+    func stopKeepingAlive() {
+        keeper?.stop()
+        keeper = nil
+    }
+
     // MARK: - 造声音
 
     private static func makePlayer(notes: [Int], durations: [Double], gap: Double, amplitude: Double, rate: Int32) -> AVAudioPlayer? {

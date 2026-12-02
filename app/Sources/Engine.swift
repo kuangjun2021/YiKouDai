@@ -48,6 +48,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var speakGuard: DispatchWorkItem?
     private var heardSpeech = false
     private var started = false
+    /// 点过“退出”以后就是停止状态：不占音频、不响应按键
+    private(set) var isDormant = false
 
     private override init() { super.init() }
 
@@ -87,8 +89,29 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 设置改了以后重新配一遍音频会话
     func applySession() {
+        guard !isDormant else { return }
         Capture.setupSession()
         SoundBoard.shared.startKeepingAlive()
+    }
+
+    /// 按需启动：用完点“退出”，把后台保活关掉，手机不再发热
+    func sleep() {
+        guard !isDormant else { return }
+        isDormant = true
+        abort(tone: nil)
+        SoundBoard.shared.stopKeepingAlive()
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        log("已停止，后台保活关掉了。再用请点右上角『恢复』")
+        onStateChange?(state)
+    }
+
+    func wake() {
+        guard isDormant else { return }
+        isDormant = false
+        SoundBoard.shared.startKeepingAlive()
+        Capture.setupSession()
+        log("已恢复，可以按耳机键了")
+        onStateChange?(state)
     }
 
     private func registerKeys() {
@@ -122,6 +145,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     // MARK: - 按键
 
     func keyPressed(_ key: Key) {
+        if isDormant {
+            log("已停止（省电）。要再用，点右上角『恢复』")
+            return
+        }
         let now = Date().timeIntervalSince1970
         // 同一下键系统偶尔会连发两次（比如“播放”和“播放/暂停”各来一次），吞掉
         if let last = lastEvent[key], now - last < 0.12 { return }
@@ -467,23 +494,32 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             done("还没填 Key，先到 设置 → 连接 里填")
             return
         }
-        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: false) { [weak self] result in
+        if isDormant { done("已停止（省电）。先点主页右上角『恢复』") ; return }
+        let started = Date()
+        Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: false, timeout: 30) { [weak self] result in
             DispatchQueue.main.async {
+                let waited = String(format: "%.1f", Date().timeIntervalSince(started))
                 switch result {
                 case .failure(let error):
-                    done("失败：\(error.localizedDescription)")
+                    done("失败（等了 \(waited) 秒）：\(Self.describe(error))")
                 case .success(let speech):
                     if let player = try? AVAudioPlayer(data: speech.data) {
                         self?.announcer = player
                         player.prepareToPlay()
                         player.play()
-                        done(String(format: "出声了，后端用了 %.1f 秒", speech.seconds))
+                        done(String(format: "出声了，后端 %.1f 秒，送回来共 %.1f 秒", speech.seconds, Date().timeIntervalSince(started)))
                     } else {
                         done(String(format: "后端 %.1f 秒回了数据，但这段声音放不出来", speech.seconds))
                     }
                 }
             }
         }
+    }
+
+    /// 把错误说得具体点：超时、连不上、还是服务器返回了什么
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(error.localizedDescription) [\(ns.domain) \(ns.code)]"
     }
 
     func clearHistory() {
