@@ -191,6 +191,8 @@ final class MainController: UIViewController {
     private let foldContainer = UIStackView()
     private let alertLabel = makeLabel("", size: 12, color: .ykAmber, lines: 1)
     private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
+    private let actionsRow = UIStackView()
+    private var pressStart: [ObjectIdentifier: TimeInterval] = [:]
     private var flipped = false
 
     override func viewDidLoad() {
@@ -272,19 +274,28 @@ final class MainController: UIViewController {
         card.heightAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         divider.backgroundColor = UIColor(white: 1, alpha: 0.18)
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let cardStack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel, divider, originalLabel])
+        let replayButton = makeButton("▶ 再读一遍", size: 13, weight: .medium, radius: 11, height: 30)
+        replayButton.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
+        let stopButton = makeButton("■ 停止", size: 13, weight: .medium, radius: 11, height: 30)
+        stopButton.addTarget(self, action: #selector(stopTapped), for: .touchUpInside)
+        actionsRow.axis = .horizontal
+        actionsRow.alignment = .center
+        actionsRow.spacing = 8
+        actionsRow.addArrangedSubview(replayButton)
+        actionsRow.addArrangedSubview(stopButton)
+        let actionsGap = UIView()
+        actionsGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        actionsRow.addArrangedSubview(actionsGap)
+        let cardStack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel, divider, originalLabel, actionsRow])
         cardStack.axis = .vertical
         cardStack.spacing = 10
         cardStack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(cardStack)
-        let centerY = cardStack.centerYAnchor.constraint(equalTo: card.centerYAnchor)
-        centerY.priority = .defaultLow
         NSLayoutConstraint.activate([
-            cardStack.topAnchor.constraint(greaterThanOrEqualTo: card.topAnchor, constant: 20),
-            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -20),
+            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            cardStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -18),
             cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
             cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-            centerY,
         ])
         card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cardTapped)))
 
@@ -294,7 +305,8 @@ final class MainController: UIViewController {
             button.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
             button.layer.cornerRadius = 16
             button.heightAnchor.constraint(equalToConstant: 58).isActive = true
-            button.addTarget(self, action: #selector(controlTapped(_:)), for: .touchUpInside)
+            button.addTarget(self, action: #selector(buttonDown(_:)), for: .touchDown)
+            button.addTarget(self, action: #selector(buttonUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         }
         let buttons = UIStackView(arrangedSubviews: [meButton, themButton])
         buttons.axis = .horizontal
@@ -334,7 +346,7 @@ final class MainController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 0),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
@@ -409,6 +421,7 @@ final class MainController: UIViewController {
         let state = Engine.shared.state
         stateLabel.text = state.rawValue
         powerButton.setTitle("退出", for: .normal)
+        if state == .idle { meterWidth?.constant = 0 }
         switch state {
         case .idle: stateDot.backgroundColor = .ykMuted
         case .listeningMe: stateDot.backgroundColor = .ykAccent
@@ -511,12 +524,29 @@ final class MainController: UIViewController {
         Engine.shared.replayLast()
     }
 
-    @objc private func controlTapped(_ sender: UIButton) {
-        if sender === meButton {
-            Engine.shared.keyPressed(.me)
-        } else {
-            Engine.shared.keyPressed(.them)
+    /// 按下就开始听；按住超过 0.4 秒松手就结束（按住说话），轻点则一直听，再点一下结束
+    @objc private func buttonDown(_ sender: UIButton) {
+        pressStart[ObjectIdentifier(sender)] = Date().timeIntervalSince1970
+        if Engine.shared.state == .idle {
+            Engine.shared.keyPressed(sender === meButton ? .me : .them)
         }
+    }
+
+    @objc private func buttonUp(_ sender: UIButton) {
+        guard let start = pressStart.removeValue(forKey: ObjectIdentifier(sender)) else { return }
+        let held = Date().timeIntervalSince1970 - start
+        let listening = Engine.shared.state == .listeningMe || Engine.shared.state == .listeningThem
+        if held >= 0.4 && listening {
+            Engine.shared.endTurnNow()
+        }
+    }
+
+    @objc private func replayTapped() {
+        Engine.shared.replayLast()
+    }
+
+    @objc private func stopTapped() {
+        Engine.shared.stopSpeaking()
     }
 
     @objc private func toggleDisplayBar() {
@@ -546,6 +576,8 @@ final class MainController: UIViewController {
         UIView.animate(withDuration: 0.3) {
             self.card.transform = self.flipped ? CGAffineTransform(rotationAngle: .pi) : .identity
         }
+        // 对方只看字，操作按钮跟着藏起来
+        actionsRow.isHidden = flipped
         flipButton.setTitle(flipped ? "翻回来" : "翻转", for: .normal)
     }
 

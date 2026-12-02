@@ -273,6 +273,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         if !heardSpeech && level > Settings.shared.model.speechThreshold { heardSpeech = true }
     }
 
+    /// 屏幕按钮松开（按住说话）：立刻结束这一句，不等双击窗口
+    func endTurnNow() {
+        pendingWork?.cancel()
+        if state == .listeningMe || state == .listeningThem {
+            finishListening()
+        }
+    }
+
     /// 说完了：停录音，等识别结果
     private func finishListening() {
         idleWork?.cancel()
@@ -436,7 +444,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func stopSpeaking() {
+    func stopSpeaking() {
         guard let player = speaker else { return }
         speakGuard?.cancel()
         player.stop()

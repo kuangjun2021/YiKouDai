@@ -17,8 +17,10 @@ final class Settings {
         var myChannel = 0
         var theirChannel = 1
         var termsEnabled = true
-        // 我说完、音箱读完之后，自动接着听对方几秒
-        var autoFollow = true
+        // 我说完、读完之后要不要自动接着听对方；默认关，每次由人触发
+        var autoFollow = false
+        // 设置文件版本，用来把老的默认值迁移过来
+        var schemaVersion = 1
         // 判断“有人开始说话了”的能量门限
         var speechThreshold: Float = 0.03
         // 按键后多久没人说话就取消（秒）
@@ -44,6 +46,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(Int.self, forKey: .theirChannel) { theirChannel = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .termsEnabled) { termsEnabled = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .autoFollow) { autoFollow = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) { schemaVersion = v }
             if let v = try c.decodeIfPresent(Float.self, forKey: .speechThreshold) { speechThreshold = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .idleTimeout) { idleTimeout = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .theirLanguage) { theirLanguage = v }
@@ -66,6 +69,12 @@ final class Settings {
             model = decoded
         } else {
             model = Model()
+        }
+        // 0.3.0 起：不再自动跳对方，老配置里开着的也关掉一次
+        if model.schemaVersion < 2 {
+            model.autoFollow = false
+            model.schemaVersion = 2
+            save()
         }
     }
 
