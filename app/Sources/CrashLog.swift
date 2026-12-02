@@ -29,7 +29,7 @@ enum CrashLog {
 
     static func handleSignal(_ sig: Int32) {
         if signalFD >= 0 {
-            signalMessage.withUnsafeBytes { _ = write(signalFD, $0.baseAddress, signalMessage.count) }
+            signalMessage.withUnsafeBytes { _ = Darwin.write(signalFD, $0.baseAddress, signalMessage.count) }
         }
         signal(sig, SIG_DFL)
         raise(sig)
