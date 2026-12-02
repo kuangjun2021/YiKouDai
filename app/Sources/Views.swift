@@ -1060,8 +1060,7 @@ final class DiagnosticsController: UIViewController {
                     self.text.text = "取不到 \(name)：\(error.localizedDescription)"
                 case .success(let log):
                     let body = log.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.text.text = "===== \(title)（\(name)，最近 200 行，来自后端）=====
-"
+                    self.text.text = "===== \(title)（\(name)，最近 200 行，来自后端）=====\n"
                         + (body.isEmpty ? "（这个日志是空的）" : body)
                 }
             }
