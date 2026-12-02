@@ -33,6 +33,10 @@ final class Settings {
         var voiceZh = "huayan"
         var voiceEn = "lessac"
         var voiceMs = "idayu"
+        // 单耳机键的手势各管哪一侧：me = 我说，them = 对方说，none = 不响应
+        var gestureSingleAction = "me"
+        var gestureDoubleAction = "me"
+        var gestureTripleAction = "them"
         // 我方译文读哪种：auto 跟随对方上一句，或固定 ms / en
         var theirLanguage = "auto"
         // 语速：slow / normal / fast
@@ -62,6 +66,9 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .voiceZh) { voiceZh = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .voiceEn) { voiceEn = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .voiceMs) { voiceMs = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .gestureSingleAction) { gestureSingleAction = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .gestureDoubleAction) { gestureDoubleAction = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .gestureTripleAction) { gestureTripleAction = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .theirLanguage) { theirLanguage = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .speechRate) { speechRate = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }

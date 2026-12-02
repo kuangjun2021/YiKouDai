@@ -18,6 +18,17 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     enum Who { case me, them }
     enum Key { case me, them, aux }
+    /// 单耳机键的三种手势；各管哪一侧由 设置 → 耳机手势 决定
+    enum Gesture {
+        case single, double, triple
+        var label: String {
+            switch self {
+            case .single: return "单击"
+            case .double: return "双击"
+            case .triple: return "三击"
+            }
+        }
+    }
 
     final class Turn {
         let who: Who
@@ -170,25 +181,40 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         // 老接口也打开：锁屏或后台时媒体键更稳
         UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
-        func bind(_ command: MPRemoteCommand, _ key: Key, _ name: String) {
+        func bind(_ command: MPRemoteCommand, _ gesture: Gesture, _ name: String) {
             command.isEnabled = true
             command.addTarget { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.log("耳机键：收到\(name)")
-                    self?.keyPressed(key)
+                    self?.gesturePressed(gesture)
                 }
                 return .success
             }
         }
-        // 单耳机键的手势（老爹定的）：
-        //   双击耳机 = 耳机发“下一曲” = 我说（再双击结束）
-        //   三击耳机 = 耳机发“上一曲” = 对方说（说完双击结束）
-        //   单击/播放暂停也走“我说”，备用
-        bind(center.togglePlayPauseCommand, .me, "播放/暂停")
-        bind(center.playCommand, .me, "播放")
-        bind(center.pauseCommand, .me, "暂停")
-        bind(center.nextTrackCommand, .me, "下一曲")
-        bind(center.previousTrackCommand, .them, "上一曲")
+        // 手势 → 我说 / 对方说 的映射在 设置 → 耳机手势 里选
+        bind(center.togglePlayPauseCommand, .single, "播放/暂停（单击）")
+        bind(center.playCommand, .single, "播放（单击）")
+        bind(center.pauseCommand, .single, "暂停（单击）")
+        bind(center.nextTrackCommand, .double, "下一曲（双击）")
+        bind(center.previousTrackCommand, .triple, "上一曲（三击）")
+    }
+
+    /// 耳机手势按设置映射到“我说 / 对方说 / 不响应”
+    private func gesturePressed(_ gesture: Gesture) {
+        let model = Settings.shared.model
+        let action: String
+        switch gesture {
+        case .single: action = model.gestureSingleAction
+        case .double: action = model.gestureDoubleAction
+        case .triple: action = model.gestureTripleAction
+        }
+        guard action != "none" else {
+            log("耳机手势：\(gesture.label) → 不响应")
+            return
+        }
+        let who: Who = action == "them" ? .them : .me
+        log("耳机手势：\(gesture.label) → \(who == .me ? "我说" : "对方说")")
+        keyPressed(who == .me ? .me : .them)
     }
 
     /// 让系统把这个 App 当成“正在放音乐的 App”，锁屏后耳机的媒体键才会送到这里

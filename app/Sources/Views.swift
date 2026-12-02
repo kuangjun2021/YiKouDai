@@ -675,6 +675,7 @@ final class HelpController: UIViewController {
         · 双击耳机 = 我说；再双击 = 结束这一句。
         · 三击耳机 = 对方说；说完双击 = 结束。
         · 单击耳机（播放/暂停）= 我说，备用。
+        · 双击/三击各管哪一侧，在 设置 → 耳机手势 里改。
         · 朗读中按任意键 = 停止朗读。
         · 戒指/多键遥控到货后，每个键各管一侧，不再靠双击/三击。
         """))
@@ -875,6 +876,9 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
+        stack.addArrangedSubview(makeNavRow("耳机手势", "双击/三击分别管我说还是对方说") { [weak self] in
+            self?.navigationController?.pushViewController(GestureController(), animated: true)
+        })
         stack.addArrangedSubview(makeNavRow("显示", "字号、文字颜色，带实时预览") { [weak self] in
             self?.navigationController?.pushViewController(DisplayController(), animated: true)
         })
@@ -1013,6 +1017,55 @@ final class DisplayController: UIViewController {
         Settings.shared.model.cardTextColor = "#EAF0FA"
         Settings.shared.save()
         refreshPreview()
+    }
+}
+
+// MARK: - 耳机手势
+
+/// 单耳机键：双击/三击各管哪一侧，用户自己定
+final class GestureController: UIViewController {
+    private let actions = ["me", "them", "none"]
+    private let doubleControl = UISegmentedControl(items: ["我说", "对方说", "不响应"])
+    private let tripleControl = UISegmentedControl(items: ["我说", "对方说", "不响应"])
+    private let singleControl = UISegmentedControl(items: ["我说", "对方说", "不响应"])
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "耳机手势"
+        view.backgroundColor = .ykBg
+        let model = Settings.shared.model
+        singleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureSingleAction) ?? 2)
+        doubleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureDoubleAction) ?? 0)
+        tripleControl.selectedSegmentIndex = max(0, actions.firstIndex(of: model.gestureTripleAction) ?? 1)
+        for control in [singleControl, doubleControl, tripleControl] {
+            control.addTarget(self, action: #selector(changed), for: .valueChanged)
+        }
+
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("只有一个耳机键时，用不同手势区分“我说”和“对方说”。改完立即生效。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeRow("双击耳机", doubleControl))
+        stack.addArrangedSubview(makeRow("三击耳机", tripleControl))
+        stack.addArrangedSubview(makeRow("单击耳机", singleControl))
+        stack.addArrangedSubview(makeLabel("开始听以后，再按一个已启用的手势 = 结束这一句。\n双击/三击分别对应耳机发出的“下一曲/上一曲”；有的耳机不支持三击，以实际为准。\n戒指/多键遥控到货后，每个键各管一侧，不再依赖手势。", size: 13, color: .ykMuted))
+        let reset = makeButton("恢复默认（双击=我说，三击=对方说，单击=我说）", size: 15, weight: .medium, radius: 12, height: 44)
+        reset.addTarget(self, action: #selector(resetDefaults), for: .touchUpInside)
+        stack.addArrangedSubview(reset)
+    }
+
+    @objc private func changed() {
+        var model = Settings.shared.model
+        model.gestureSingleAction = actions[max(0, singleControl.selectedSegmentIndex)]
+        model.gestureDoubleAction = actions[max(0, doubleControl.selectedSegmentIndex)]
+        model.gestureTripleAction = actions[max(0, tripleControl.selectedSegmentIndex)]
+        Settings.shared.model = model
+        Settings.shared.save()
+    }
+
+    @objc private func resetDefaults() {
+        singleControl.selectedSegmentIndex = 0
+        doubleControl.selectedSegmentIndex = 0
+        tripleControl.selectedSegmentIndex = 1
+        changed()
     }
 }
 
