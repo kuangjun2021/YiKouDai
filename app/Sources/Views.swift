@@ -195,6 +195,9 @@ final class RootController: UINavigationController {
 /// 半边对话：上面标题，下面按“最新在上、旧的在下”排；最新一条完整显示，旧消息压成一行
 final class TurnPaneView: UIView {
     let titleLabel = makeLabel("", size: 12, color: .ykMuted, weight: .medium)
+    /// 点这一栏右上角的 ▶/■
+    var onPlayToggle: (() -> Void)?
+    private let playButton = UIButton(type: .system)
     private let scroll = UIScrollView()
     private let content = UIStackView()
 
@@ -211,14 +214,26 @@ final class TurnPaneView: UIView {
         content.spacing = 10
         content.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        playButton.setTitle("▶", for: .normal)
+        playButton.setTitleColor(.ykFg, for: .normal)
+        playButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        playButton.backgroundColor = UIColor(white: 0, alpha: 0.28)
+        playButton.layer.cornerRadius = 14
+        playButton.translatesAutoresizingMaskIntoConstraints = false
+        playButton.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
         addSubview(titleLabel)
+        addSubview(playButton)
         addSubview(scroll)
         scroll.addSubview(content)
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            scroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: playButton.leadingAnchor, constant: -8),
+            playButton.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            playButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            playButton.widthAnchor.constraint(equalToConstant: 28),
+            playButton.heightAnchor.constraint(equalToConstant: 28),
+            scroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
@@ -231,6 +246,15 @@ final class TurnPaneView: UIView {
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+    }
+
+    /// 这一栏在放声音时显示 ■，否则显示 ▶；始终只有一个符号
+    func setPlaying(_ playing: Bool) {
+        playButton.setTitle(playing ? "■" : "▶", for: .normal)
+    }
+
+    @objc private func playTapped() {
+        onPlayToggle?()
     }
 
     func update(turns: [Engine.Turn], who: Engine.Who, spokenLang: String,
@@ -332,7 +356,6 @@ final class MainController: UIViewController {
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
     private let alertLabel = makeLabel("", size: 12, color: .ykAmber, lines: 2)
-    private let actionsRow = UIStackView()
     private var pressStart: [ObjectIdentifier: TimeInterval] = [:]
     /// 这一下是不是“从待命开始听”的那一下。第一下松手不能当成结束，后面再点一下才算
     private var pressStartedTurn: [ObjectIdentifier: Bool] = [:]
@@ -414,26 +437,9 @@ final class MainController: UIViewController {
             pane.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
         }
 
-        // 重播/停止共用一行，放在两块下面
-        let replayButton = makeButton("▶ 重播", size: 14, weight: .medium, radius: 11, height: 32)
-        replayButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        replayButton.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
-        let stopButton = makeButton("■ 停止", size: 14, weight: .medium, radius: 11, height: 32)
-        stopButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
-        stopButton.addTarget(self, action: #selector(stopTapped), for: .touchUpInside)
-        let actionsGapLeft = UIView()
-        let actionsGapRight = UIView()
-        actionsGapLeft.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        actionsGapRight.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        actionsRow.axis = .horizontal
-        actionsRow.alignment = .center
-        actionsRow.spacing = 10
-        actionsRow.addArrangedSubview(actionsGapLeft)
-        actionsRow.addArrangedSubview(replayButton)
-        actionsRow.addArrangedSubview(stopButton)
-        actionsRow.addArrangedSubview(actionsGapRight)
-        // 两边留白一样宽，两个按钮就居中；必须等它们都进了 actionsRow 再激活
-        actionsGapLeft.widthAnchor.constraint(equalTo: actionsGapRight.widthAnchor).isActive = true
+        // 每栏右上角的 ▶/■ 各管各的音频
+        mePane.onPlayToggle = { Engine.shared.togglePlayback(who: .me) }
+        themPane.onPlayToggle = { Engine.shared.togglePlayback(who: .them) }
 
         meButton.setTitle("我说", for: .normal)
         themButton.setTitle("对方说", for: .normal)
@@ -474,7 +480,7 @@ final class MainController: UIViewController {
         alertLabel.lineBreakMode = .byTruncatingTail
         alertLabel.isHidden = true
 
-        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, mePane, themPane, actionsRow, buttons, bottomRow, alertLabel])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, mePane, themPane, buttons, bottomRow, alertLabel])
         // 两块对话区一样高；等它们都进 stack 有共同父视图后再激活
         mePane.heightAnchor.constraint(equalTo: themPane.heightAnchor).isActive = true
         stack.axis = .vertical
@@ -498,6 +504,12 @@ final class MainController: UIViewController {
         Engine.shared.onStateChange = { [weak self] _ in self?.render() }
         Engine.shared.onLog = { [weak self] in self?.renderLog() }
         Engine.shared.onLevel = { [weak self] level in self?.showLevel(level) }
+        Engine.shared.onPlaybackChange = { [weak self] who in
+            self?.mePane.setPlaying(who == .me)
+            self?.themPane.setPlaying(who == .them)
+        }
+        mePane.setPlaying(Engine.shared.playingWho == .me)
+        themPane.setPlaying(Engine.shared.playingWho == .them)
         render()
     }
 
@@ -609,14 +621,6 @@ final class MainController: UIViewController {
         }
     }
 
-    @objc private func replayTapped() {
-        Engine.shared.replayLast()
-    }
-
-    @objc private func stopTapped() {
-        Engine.shared.stopSpeaking()
-    }
-
     /// 只把上半区（我说的翻译）转半圈给对方看；下半区永远正着给我看。按钮本身不转
     @objc private func flipCard() {
         flipped.toggle()
@@ -689,7 +693,7 @@ final class HelpController: UIViewController {
         stack.addArrangedSubview(section("屏幕上的按钮", """
         · 上半区是我说的话（翻给对方看），下半区是对方说的话（给我看）。
         · 每半区最新的完整显示，上一条压成一行；装不下时从旧的开始裁。
-        · ▶ 重播：再放一遍最近一句译文；■ 停止：停止朗读。
+        · 每块右上角一个圆按钮：▶ 重播这一栏最新一条；播放时变成 ■，点 ■ 停止。
         · “翻转”：只把上半区转 180° 给对面看，下半区不动。
         · 字号和文字颜色在 设置 → 显示 里调，带实时预览。
         · 右上角“退出”：关掉后台保活省电，耳机键回到系统音乐；要用时点“开启”。

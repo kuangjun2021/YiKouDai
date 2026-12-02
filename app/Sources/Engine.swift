@@ -25,6 +25,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         var text = ""
         var translations: [String: String] = [:]
         var spokenLang = ""
+        /// 这一句合成好的朗读音频；每一栏各存各的，点自己那栏的 ▶ 就放自己的
+        var audio: Data?
         init(who: Who) { self.who = who }
     }
 
@@ -35,12 +37,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     var onStateChange: ((State) -> Void)?
     var onLevel: ((Float) -> Void)?
     var onLog: (() -> Void)?
+    /// 哪一栏正在放声音；nil = 没在放。页面用它切换 ▶/■
+    private(set) var playingWho: Who?
+    var onPlaybackChange: ((Who?) -> Void)?
 
     private var current: Turn?
     private var asr: AsrSession?
     private var speaker: AVAudioPlayer?
     private var announcer: AVAudioPlayer?
-    private var lastAudio: Data?
     private var lastTheirLanguage = "ms"
     private var lastEvent: [Key: Double] = [:]
     private var lastPress: [Key: Double] = [:]
@@ -456,23 +460,27 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                     self.setState(.idle)
                 case .success(let speech):
                     self.log("后端合成\(Self.langName(lang))声音用了 \(String(format: "%.1f", speech.seconds)) 秒")
-                    self.lastAudio = speech.data
-                    self.play(speech.data)
+                    turn.audio = speech.data
+                    self.play(speech.data, who: turn.who)
                 }
             }
         }
     }
 
-    private func play(_ data: Data) {
+    private func play(_ data: Data, who: Who?) {
         guard let player = try? AVAudioPlayer(data: data) else {
             log("朗读的声音放不出来")
             setState(.idle)
+            playingWho = nil
+            onPlaybackChange?(nil)
             return
         }
         player.delegate = self
         player.prepareToPlay()
         player.play()
         speaker = player
+        playingWho = who
+        onPlaybackChange?(who)
         log("开始播放 \(String(format: "%.1f", player.duration)) 秒的声音，音量 \(String(format: "%.1f", player.volume))")
         // 兜底：按字节粗估时长，再留 8 秒，到点还没放完就强制回待命
         let limit = Double(data.count) / 32000.0 + 8.0
@@ -482,16 +490,21 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             player.stop()
             self.speaker = nil
             self.setState(.idle)
+            self.playingWho = nil
+            self.onPlaybackChange?(nil)
         }
         speakGuard = work
         DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
     }
 
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {        DispatchQueue.main.async { [weak self, weak player] in
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self, weak player] in
             guard let self = self, let player = player, self.speaker === player, self.state == .speaking else { return }
             self.speakGuard?.cancel()
             self.speaker = nil
             self.setState(.idle)
+            self.playingWho = nil
+            self.onPlaybackChange?(nil)
             self.afterSpeaking()
         }
     }
@@ -505,6 +518,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                 self.speakGuard?.cancel()
                 self.speaker = nil
                 self.setState(.idle)
+                self.playingWho = nil
+                self.onPlaybackChange?(nil)
             }
         }
     }
@@ -520,17 +535,25 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     }
 
     func stopSpeaking() {
-        guard let player = speaker else { return }
         speakGuard?.cancel()
-        player.stop()
+        speaker?.stop()
         speaker = nil
-        setState(.idle)
+        if state == .speaking { setState(.idle) }
+        playingWho = nil
+        onPlaybackChange?(nil)
     }
 
     /// 这一回合不要了：停录音、停识别，回到待命。tone 传 nil 就不出声
     private func abort(tone: SoundBoard.Tone?) {
         idleWork?.cancel()
         silenceWork?.cancel()
+        if let player = speaker {
+            speakGuard?.cancel()
+            player.stop()
+            speaker = nil
+        }
+        playingWho = nil
+        onPlaybackChange?(nil)
         Capture.shared.stop()
         asr?.cancel()
         asr = nil
@@ -543,14 +566,34 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 辅助键和页面会调的操作
 
-    /// 再读一遍上一句
+    /// 再读一遍上一句（耳机“上一曲”用）：最近一条有声音的回合
     func replayLast() {
-        guard state == .idle, let data = lastAudio else {
+        guard state == .idle else { return }
+        guard let turn = turns.last(where: { $0.audio != nil }), let data = turn.audio else {
             log("还没有可重读的句子")
             return
         }
         setState(.speaking)
-        play(data)
+        play(data, who: turn.who)
+    }
+
+    /// 屏幕每栏右上角的 ▶/■：正在放这一栏就停；否则放这一栏最新一条
+    func togglePlayback(who: Who) {
+        if state == .speaking, playingWho == who {
+            stopSpeaking()
+            return
+        }
+        guard state == .idle || state == .speaking else {
+            log("重播失败：这一句还在处理")
+            return
+        }
+        guard let turn = turns.last(where: { $0.who == who }), let data = turn.audio else {
+            log("重播失败：\(who == .me ? "我" : "对方")这一句还没有声音")
+            return
+        }
+        if state == .speaking { stopSpeaking() }
+        setState(.speaking)
+        play(data, who: who)
     }
 
     private func cycleTheirLanguage() {
@@ -623,9 +666,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     }
 
     func clearHistory() {
+        stopSpeaking()
         turns.removeAll()
         current = nil
-        lastAudio = nil
         setState(.idle)
     }
 
