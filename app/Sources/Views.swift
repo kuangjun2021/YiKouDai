@@ -193,6 +193,8 @@ final class MainController: UIViewController {
     private let logLine = makeLabel("", size: 12, color: .ykMuted, lines: 1)
     private let actionsRow = UIStackView()
     private var pressStart: [ObjectIdentifier: TimeInterval] = [:]
+    /// 这一下是不是“从待命开始听”的那一下。第一下松手不能当成结束，后面再点一下才算
+    private var pressStartedTurn: [ObjectIdentifier: Bool] = [:]
     private var flipped = false
 
     override func viewDidLoad() {
@@ -348,7 +350,8 @@ final class MainController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 0),
+            // 整行真的往上贴：之前只收行高和间距、锚点没动，所以看不出上移
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: -12),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
@@ -528,17 +531,27 @@ final class MainController: UIViewController {
 
     /// 按下就开始听；按住超过 0.4 秒松手就结束（按住说话），轻点则一直听，再点一下结束
     @objc private func buttonDown(_ sender: UIButton) {
-        pressStart[ObjectIdentifier(sender)] = Date().timeIntervalSince1970
-        if Engine.shared.state == .idle {
+        let id = ObjectIdentifier(sender)
+        let started = Engine.shared.state == .idle
+        pressStart[id] = Date().timeIntervalSince1970
+        pressStartedTurn[id] = started
+        if started {
             Engine.shared.keyPressed(sender === meButton ? .me : .them)
         }
     }
 
     @objc private func buttonUp(_ sender: UIButton) {
-        guard let start = pressStart.removeValue(forKey: ObjectIdentifier(sender)) else { return }
+        let id = ObjectIdentifier(sender)
+        guard let start = pressStart.removeValue(forKey: id) else { return }
+        let startedHere = pressStartedTurn.removeValue(forKey: id) ?? false
         let held = Date().timeIntervalSince1970 - start
-        let listening = Engine.shared.state == .listeningMe || Engine.shared.state == .listeningThem
-        if held >= 0.4 && listening {
+        // 只有正在听的那个按钮才算“说完了”，别在听我说的时候被对方说按钮误停
+        let active = (sender === meButton && Engine.shared.state == .listeningMe)
+            || (sender === themButton && Engine.shared.state == .listeningThem)
+        guard active else { return }
+        // 按住超过 0.4 秒 = 按住说话，松手结束；
+        // 轻点 = 再点一下结束（但“开始听”的第一下松手不算，否则一点就停）
+        if held >= 0.4 || !startedHere {
             Engine.shared.endTurnNow()
         }
     }
@@ -711,6 +724,10 @@ final class SettingsHomeController: UIViewController {
         // 翻译模式：每句手动，还是我方读完自动接对方
         let modeControl = UISegmentedControl(items: ["每句手动", "自动接话"])
         modeControl.selectedSegmentIndex = Settings.shared.model.autoFollow ? 1 : 0
+        // 系统控件在浅色模式下是黑字，压在深色底上几乎看不见；这里显式定死两种状态的字色
+        modeControl.selectedSegmentTintColor = .ykAccent
+        modeControl.setTitleTextAttributes([.foregroundColor: UIColor.ykFg], for: .normal)
+        modeControl.setTitleTextAttributes([.foregroundColor: UIColor.ykBg], for: .selected)
         modeControl.addAction(UIAction { _ in
             Settings.shared.model.autoFollow = modeControl.selectedSegmentIndex == 1
             Settings.shared.save()

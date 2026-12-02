@@ -18,8 +18,8 @@ settings:
     ENABLE_BITCODE: "NO"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: "NO"
     GCC_TREAT_WARNINGS_AS_ERRORS: "NO"
-    MARKETING_VERSION: "0.3.2"
-    CURRENT_PROJECT_VERSION: "12"
+    MARKETING_VERSION: "0.3.3"
+    CURRENT_PROJECT_VERSION: "13"
 
 targets:
   YiKouDai:
@@ -52,6 +52,8 @@ targets:
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIViewControllerBasedStatusBarAppearance: false
+        # 页面是我们自己画的深色，系统控件也必须按深色模式出字，否则浅色模式黑字看不见
+        UIUserInterfaceStyle: Dark
         ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: YiKouDai/YiKouDai.entitlements

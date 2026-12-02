@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import UIKit
 
 /// 状态机：按键 → 听谁 → 识别 → 翻译 → 朗读 → 待命。所有状态都在主线程改
 final class Engine: NSObject, AVAudioPlayerDelegate {
@@ -70,10 +71,21 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let self = self else { return }
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-            if self.state != .idle {
-                self.abort(tone: nil)
-                self.log("被打断了（来电之类），回到待命")
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            switch type {
+            case .began:
+                if self.state != .idle {
+                    self.abort(tone: nil)
+                    self.log("被打断了（来电之类），回到待命")
+                }
+            case .ended:
+                if !self.isDormant {
+                    self.applySession()
+                    self.publishNowPlaying()
+                    self.log("打断结束，音频恢复了")
+                }
+            @unknown default:
+                break
             }
         }
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -101,6 +113,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         abort(tone: nil)
         SoundBoard.shared.stopKeepingAlive()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        // 放开 Now Playing，耳机键回到系统音乐那边（老爹点退出后按键能放歌，就是这个状态）
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
         log("已停止，后台保活关掉了。再用请点右上角『恢复』")
         onStateChange?(state)
     }
@@ -110,24 +125,31 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         isDormant = false
         SoundBoard.shared.startKeepingAlive()
         Capture.setupSession()
+        publishNowPlaying()
         log("已恢复，可以按耳机键了")
         onStateChange?(state)
     }
 
     private func registerKeys() {
+        // 老接口也打开：锁屏或后台时媒体键更稳
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
-        func bind(_ command: MPRemoteCommand, _ key: Key) {
+        func bind(_ command: MPRemoteCommand, _ key: Key, _ name: String) {
+            command.isEnabled = true
             command.addTarget { [weak self] _ in
-                DispatchQueue.main.async { self?.keyPressed(key) }
+                DispatchQueue.main.async {
+                    self?.log("耳机键：收到\(name)")
+                    self?.keyPressed(key)
+                }
                 return .success
             }
         }
         // 耳机或遥控器上的播放/暂停 = 我说，下一曲 = 对方说，上一曲 = 辅助键
-        bind(center.togglePlayPauseCommand, .me)
-        bind(center.playCommand, .me)
-        bind(center.pauseCommand, .me)
-        bind(center.nextTrackCommand, .them)
-        bind(center.previousTrackCommand, .aux)
+        bind(center.togglePlayPauseCommand, .me, "播放/暂停")
+        bind(center.playCommand, .me, "播放")
+        bind(center.pauseCommand, .me, "暂停")
+        bind(center.nextTrackCommand, .them, "下一曲")
+        bind(center.previousTrackCommand, .aux, "上一曲")
     }
 
     /// 让系统把这个 App 当成“正在放音乐的 App”，锁屏后耳机的媒体键才会送到这里
@@ -219,6 +241,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             return
         }
         heardSpeech = false
+        // 上一回合的识别对象已经用完，先清掉，免得提示音期间点结束时拿到旧连接
+        asr = nil
         let listening: State = who == .me ? State.listeningMe : State.listeningThem
         let turn = Turn(who: who)
         current = turn
@@ -285,7 +309,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private func finishListening() {
         idleWork?.cancel()
         Capture.shared.stop()
-        guard let session = asr else { abort(tone: .error); return }
+        guard let session = asr else {
+            // 提示音还没放完就点了结束：这一句直接收掉，别卡在“识别中”
+            abort(tone: .cancelled)
+            return
+        }
         setState(.transcribing)
         SoundBoard.shared.play(.received)
         session.finish()
@@ -623,6 +651,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private func setState(_ new: State) {
         state = new
         onStateChange?(new)
+        // 状态一变就刷新 Now Playing，锁屏/后台的媒体键才一直认我们这个 App
+        if !isDormant { publishNowPlaying() }
     }
 
     private func log(_ line: String) {

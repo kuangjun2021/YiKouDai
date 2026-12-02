@@ -24,8 +24,10 @@ final class Capture {
     static func setupSession() {
         let session = AVAudioSession.sharedInstance()
         do {
+            // 只留 A2DP：让蓝牙耳机/音箱留在媒体模式，耳机上的播放/暂停键才会作为媒体键送进来。
+            // 不要 .allowBluetooth（HFP）：那会把耳机拉进通话模式，耳机键就失灵了。
             try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.allowBluetoothA2DP, .allowBluetooth, .defaultToSpeaker])
+                                    options: [.allowBluetoothA2DP, .defaultToSpeaker])
         } catch {
             try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         }
