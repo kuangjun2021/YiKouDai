@@ -1049,7 +1049,7 @@ final class AboutController: UIViewController {
         ])
         stack.addArrangedSubview(card)
 
-        let copyright = makeLabel("© 2026 老爹。保留所有权利。\n本工具仅用于本人授权的现场翻译。", size: 12, color: .ykMuted)
+        let copyright = makeLabel("© 2026 译口袋（YiKouDai）。保留所有权利。\n本工具仅用于本人授权的现场翻译。", size: 12, color: .ykMuted)
         copyright.textAlignment = .center
         stack.addArrangedSubview(copyright)
     }
