@@ -7,6 +7,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     static let shared = AutoEngine()
 
     enum State {
+        case ready
         case listening
         case recognizing
         case translating
@@ -15,6 +16,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
         var label: String {
             switch self {
+            case .ready: return "待开始"
             case .listening: return "自动监听"
             case .recognizing: return "识别中"
             case .translating: return "翻译中"
@@ -39,7 +41,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private(set) var state: State = .paused
+    private(set) var state: State = .ready
     private(set) var turns: [Turn] = []
     private(set) var isPlaying = false
     private(set) var notice = ""
@@ -48,6 +50,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     var onTurnsChange: (() -> Void)?
     var onPlayingChange: ((Bool) -> Void)?
     var onNotice: (() -> Void)?
+    var onLevel: ((Float) -> Void)?
 
     private var listening = false
     private var inUtterance = false
@@ -55,13 +58,17 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private var current: Turn?
     private var preRoll: [Data] = []
     private let preRollLimit = 25          // 0.5 秒预录，别把第一个字切掉
-    private let silenceGap: TimeInterval = 1.0
+    private let silenceGap: TimeInterval = 1.2
     private let idlePause: TimeInterval = 120
+    private let resultTimeout: TimeInterval = 12
     private var silenceWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
     private var resultWork: DispatchWorkItem?
     private var speechGuard: DispatchWorkItem?
+    private var reconnectWork: DispatchWorkItem?
     private var player: AVAudioPlayer?
+    /// 重播时记下播放前的状态；放完要回到待开始/暂停，而不是假装在监听
+    private var replayRestore: State?
     /// TTS 放完后先闭嘴 0.45 秒，别把喇叭余音当成下一句
     private var listenAfter = Date()
 
@@ -76,8 +83,22 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 开关
 
+    /// 进自动页时只准备，不录音；等用户点“开始自动”
+    func prepare() {
+        cleanup()
+        listening = false
+        turns.removeAll()
+        state = .ready
+        notice = ""
+        onPlayingChange?(false)
+        onTurnsChange?()
+        onStateChange?()
+        onNotice?()
+        log("自动模式待开始")
+    }
+
     func start() {
-        guard !listening else { return }
+        guard !listening, state == .ready else { return }
         listening = true
         turns.removeAll()
         current = nil
@@ -101,7 +122,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             })
         } catch {
             listening = false
-            state = .paused
+            state = .ready
             notice = "麦克风启动失败：\(error.localizedDescription)"
             SoundBoard.shared.stopKeepingAlive()
             Capture.shared.shutdown()
@@ -111,27 +132,18 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             onStateChange?()
             return
         }
+        openSession()          // 先把识别连接预热，等真正说话时不用现连
         resetIdle()
         log("自动模式开始，中文→\(Engine.langName(targetLang))")
     }
 
     func stop() {
-        silenceWork?.cancel(); silenceWork = nil
-        idleWork?.cancel(); idleWork = nil
-        resultWork?.cancel(); resultWork = nil
-        speechGuard?.cancel(); speechGuard = nil
-        session?.cancel()
-        session = nil
-        inUtterance = false
-        current = nil
-        preRoll.removeAll()
-        player?.stop(); player = nil
-        isPlaying = false
+        cleanup()
         Capture.shared.shutdown()
         SoundBoard.shared.stopKeepingAlive()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         listening = false
-        state = .paused
+        state = .ready
         notice = ""
         onPlayingChange?(false)
         onStateChange?()
@@ -140,17 +152,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     func pause() {
-        guard listening, state != .paused else { return }
-        silenceWork?.cancel(); silenceWork = nil
-        idleWork?.cancel(); idleWork = nil
-        resultWork?.cancel(); resultWork = nil
-        speechGuard?.cancel(); speechGuard = nil
-        session?.cancel(); session = nil
-        inUtterance = false
-        current = nil
-        preRoll.removeAll()
-        player?.stop(); player = nil
-        isPlaying = false
+        guard listening, state != .paused, state != .ready else { return }
+        cleanup()
         Capture.shared.stop()
         state = .paused
         notice = ""
@@ -179,18 +182,58 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         notice = ""
         preRoll.removeAll()
         listenAfter = Date()
+        openSession()
         onStateChange?()
         onNotice?()
         resetIdle()
         log("自动模式继续")
     }
 
+    private func cleanup() {
+        silenceWork?.cancel(); silenceWork = nil
+        idleWork?.cancel(); idleWork = nil
+        resultWork?.cancel(); resultWork = nil
+        speechGuard?.cancel(); speechGuard = nil
+        reconnectWork?.cancel(); reconnectWork = nil
+        session?.cancel(); session = nil
+        inUtterance = false
+        current = nil
+        preRoll.removeAll()
+        player?.stop(); player = nil
+        isPlaying = false
+    }
+
+    // MARK: - 预连接 / 重连
+
+    private func openSession() {
+        guard listening, session == nil else { return }
+        let s = AsrSession()
+        session = s
+        s.start { [weak self] result in
+            DispatchQueue.main.async { self?.handleResult(result) }
+        }
+        log("自动：预连接识别")
+    }
+
+    private func scheduleReconnect() {
+        reconnectWork?.cancel()
+        guard listening, session == nil, state != .paused, state != .ready else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.listening, self.session == nil else { return }
+            self.openSession()
+        }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
     // MARK: - 听
 
     private func handleLevel(_ level: Float) {
         guard listening, Date() >= listenAfter else { return }
+        if state == .listening || state == .recognizing {
+            onLevel?(level)
+        }
         if inUtterance {
-            // 正在录这一句：有声音就把静音计时往后推
             if level > Settings.shared.model.speechThreshold { scheduleSilence() }
             return
         }
@@ -215,19 +258,16 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func beginUtterance() {
-        guard !inUtterance, listening else { return }
+        guard !inUtterance, listening, state == .listening else { return }
+        if session == nil { openSession() }
+        guard let s = session else { return }
         inUtterance = true
         state = .recognizing
         notice = ""
         onStateChange?()
         onNotice?()
-        let s = AsrSession()
-        session = s
         let buffered = preRoll
         preRoll.removeAll()
-        s.start { [weak self] result in
-            DispatchQueue.main.async { self?.handleResult(result) }
-        }
         for packet in buffered { s.sendAudio(packet) }
         scheduleSilence()
         log("自动：听到声音，开始识别")
@@ -243,37 +283,51 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private func finishUtterance() {
         guard inUtterance, let s = session else { return }
         inUtterance = false
-        session = nil
         silenceWork?.cancel(); silenceWork = nil
         s.finish()
-        // 自动模式不能像手动一样等 20 秒；8 秒没结果就先放弃，继续听
         resultWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.listening, self.state == .recognizing else { return }
             s.cancel()
+            self.session = nil
             self.state = .listening
             self.notice = "识别超时，先继续听"
             self.onNotice?()
             self.onStateChange?()
+            self.scheduleReconnect()
             self.resetIdle()
             self.log("自动：识别超时")
         }
         resultWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + resultTimeout, execute: work)
     }
 
     private func handleResult(_ result: Result<Transcription, Error>) {
         resultWork?.cancel(); resultWork = nil
-        guard listening, state == .recognizing else { return }
+
+        // 待机时预连接的会话失败：清掉，过两秒重连；不要影响下一次说话
+        if state != .recognizing {
+            session = nil
+            guard listening, state != .paused, state != .ready else { return }
+            notice = "识别连接断开，正在重连"
+            onNotice?()
+            onStateChange?()
+            scheduleReconnect()
+            log("自动：预连接失败，重连")
+            return
+        }
+
         silenceWork?.cancel(); silenceWork = nil
         inUtterance = false
         session = nil
+
         switch result {
         case .failure(let error):
             state = .listening
             notice = "识别失败：\(error.localizedDescription)"
             onNotice?()
             onStateChange?()
+            scheduleReconnect()
             resetIdle()
             log("自动：识别失败 \(error.localizedDescription)")
         case .success(let transcription):
@@ -284,6 +338,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 notice = "没听清或语言不确定，先跳过"
                 onNotice?()
                 onStateChange?()
+                scheduleReconnect()
                 resetIdle()
                 log("自动：没听清或语言不确定，跳过")
                 return
@@ -298,6 +353,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             state = .translating
             onTurnsChange?()
             onStateChange?()
+            openSession()          // 翻译/朗读期间把下一句的连接也预热
             log("自动听到（\(Engine.langName(language))）：\(text)")
             translate(turn)
         }
@@ -356,15 +412,15 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 case .success(let speech):
                     turn.audio = speech.data
                     self.onTurnsChange?()
-                    self.play(speech.data)
+                    self.play(speech.data, restore: .listening)
                 }
             }
         }
     }
 
-    private func play(_ data: Data) {
+    private func play(_ data: Data, restore: State) {
         guard let player = try? AVAudioPlayer(data: data) else {
-            state = .listening
+            state = restore
             notice = "这段声音放不出来"
             onNotice?()
             onStateChange?()
@@ -374,6 +430,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         preRoll.removeAll()
         idleWork?.cancel(); idleWork = nil
         resultWork?.cancel(); resultWork = nil
+        replayRestore = restore
         player.delegate = self
         player.prepareToPlay()
         player.play()
@@ -390,7 +447,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.isPlaying = false
             player.stop()
             self.listenAfter = Date().addingTimeInterval(0.45)
-            self.state = .listening
+            let back = self.replayRestore ?? .listening
+            self.replayRestore = nil
+            self.state = back
             self.onPlayingChange?(false)
             self.onStateChange?()
             self.resetIdle()
@@ -406,14 +465,17 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             speechGuard?.cancel(); speechGuard = nil
             isPlaying = false
             listenAfter = Date().addingTimeInterval(0.35)
-            state = .listening
+            let back = replayRestore ?? .listening
+            replayRestore = nil
+            state = back
             onPlayingChange?(false)
             onStateChange?()
             resetIdle()
             return
         }
         guard let turn = turns.last(where: { $0.audio != nil }), let data = turn.audio else { return }
-        play(data)
+        let back: State = (state == .ready || state == .paused) ? state : .listening
+        play(data, restore: back)
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -424,7 +486,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
             self.listenAfter = Date().addingTimeInterval(0.45)
-            self.state = .listening
+            let back = self.replayRestore ?? .listening
+            self.replayRestore = nil
+            self.state = back
             self.onPlayingChange?(false)
             self.onStateChange?()
             self.resetIdle()
@@ -438,7 +502,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
             self.listenAfter = Date().addingTimeInterval(0.35)
-            self.state = .listening
+            let back = self.replayRestore ?? .listening
+            self.replayRestore = nil
+            self.state = back
             self.notice = "声音解码失败"
             self.onPlayingChange?(false)
             self.onNotice?()

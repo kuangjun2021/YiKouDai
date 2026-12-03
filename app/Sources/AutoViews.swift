@@ -130,12 +130,16 @@ final class AutoPaneView: UIView {
 final class AutoController: UIViewController {
     private let stateDot = UIView()
     private let stateLabel = makeLabel("", size: 20, color: .ykFg, weight: .semibold, lines: 1)
+    private let routeLabel = makeLabel("", size: 14, color: .ykMuted)
     private let manualButton = makePillLink("手动")
     private let settingsButton = makePillLink("设置")
     private let pane = AutoPaneView()
-    private let continueButton = makeButton("继续自动", size: 17, weight: .semibold,
-                                            color: .ykBg, background: .ykAccent,
-                                            radius: 14, height: 48)
+    private let meterBack = UIView()
+    private let meterFill = UIView()
+    private var meterWidth: NSLayoutConstraint?
+    private let startButton = makeButton("开始自动", size: 17, weight: .semibold,
+                                         color: .ykBg, background: .ykAccent,
+                                         radius: 14, height: 52)
     private let noticeLabel = makeLabel("", size: 12, color: .ykAmber, lines: 2)
     private let flipButton = UIButton(type: .system)
     private var flipped = false
@@ -152,10 +156,11 @@ final class AutoController: UIViewController {
             stateDot.heightAnchor.constraint(equalToConstant: 10),
         ])
         stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let stateRow = UIStackView(arrangedSubviews: [stateDot, stateLabel])
+        routeLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let stateRow = UIStackView(arrangedSubviews: [stateDot, stateLabel, routeLabel])
         stateRow.axis = .horizontal
         stateRow.alignment = .center
-        stateRow.spacing = 10
+        stateRow.spacing = 8
         let gap = UIView()
         gap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         manualButton.addTarget(self, action: #selector(goManual), for: .touchUpInside)
@@ -165,12 +170,27 @@ final class AutoController: UIViewController {
         topRow.alignment = .center
         topRow.spacing = 8
 
+        // 顶部电平条：和手动页一样，用来确认麦克风到底有没有在录
+        meterBack.backgroundColor = UIColor(white: 1, alpha: 0.12)
+        meterBack.layer.cornerRadius = 3
+        meterBack.clipsToBounds = true
+        meterBack.heightAnchor.constraint(equalToConstant: 6).isActive = true
+        meterFill.backgroundColor = .ykAccent
+        meterFill.translatesAutoresizingMaskIntoConstraints = false
+        meterBack.addSubview(meterFill)
+        NSLayoutConstraint.activate([
+            meterFill.topAnchor.constraint(equalTo: meterBack.topAnchor),
+            meterFill.bottomAnchor.constraint(equalTo: meterBack.bottomAnchor),
+            meterFill.leadingAnchor.constraint(equalTo: meterBack.leadingAnchor),
+        ])
+        meterWidth = meterFill.widthAnchor.constraint(equalToConstant: 0)
+        meterWidth?.isActive = true
+
         pane.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
         pane.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
         pane.onPlayToggle = { AutoEngine.shared.togglePlayback() }
 
-        continueButton.isHidden = true
-        continueButton.addTarget(self, action: #selector(resumeAuto), for: .touchUpInside)
+        startButton.addTarget(self, action: #selector(startTapped), for: .touchUpInside)
 
         flipButton.setTitle("翻转", for: .normal)
         flipButton.setTitleColor(.ykBg, for: .normal)
@@ -204,24 +224,25 @@ final class AutoController: UIViewController {
         noticeLabel.textAlignment = .center
         noticeLabel.isHidden = true
 
-        let stack = UIStackView(arrangedSubviews: [topRow, pane, continueButton, bottomRow, noticeLabel])
+        let stack = UIStackView(arrangedSubviews: [topRow, meterBack, pane, startButton, bottomRow, noticeLabel])
         stack.axis = .vertical
-        stack.spacing = 6
-        stack.setCustomSpacing(0, after: topRow)
+        stack.spacing = 8
+        stack.setCustomSpacing(2, after: topRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 2),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
         ])
 
         AutoEngine.shared.onStateChange = { [weak self] in self?.render() }
         AutoEngine.shared.onTurnsChange = { [weak self] in self?.render() }
         AutoEngine.shared.onPlayingChange = { [weak self] playing in self?.pane.setPlaying(playing) }
         AutoEngine.shared.onNotice = { [weak self] in self?.render() }
-        AutoEngine.shared.start()
+        AutoEngine.shared.onLevel = { [weak self] level in self?.showLevel(level) }
+        AutoEngine.shared.prepare()
         render()
     }
 
@@ -242,30 +263,54 @@ final class AutoController: UIViewController {
     private func render() {
         let engine = AutoEngine.shared
         let route = "中文→" + Engine.langName(engine.targetLang)
-        stateLabel.text = engine.state.label + " · " + route
+        stateLabel.text = engine.state.label
+        routeLabel.text = route
         switch engine.state {
+        case .ready:
+            stateDot.backgroundColor = .ykMuted
         case .paused:
             stateDot.backgroundColor = .ykAmber
         default:
             stateDot.backgroundColor = .ykAccent
         }
+        switch engine.state {
+        case .ready:
+            startButton.setTitle("开始自动", for: .normal)
+            startButton.backgroundColor = .ykAccent
+            startButton.setTitleColor(.ykBg, for: .normal)
+        case .paused:
+            startButton.setTitle("继续自动", for: .normal)
+            startButton.backgroundColor = .ykAccent
+            startButton.setTitleColor(.ykBg, for: .normal)
+        default:
+            startButton.setTitle("停止", for: .normal)
+            startButton.backgroundColor = .ykAmber
+            startButton.setTitleColor(.ykBg, for: .normal)
+        }
         let scale = CGFloat(Settings.shared.model.cardFontScale)
         let color = UIColor.ykHex(Settings.shared.model.cardTextColor)
         let placeholder: String
-        if engine.state == .paused && !engine.canResume {
-            placeholder = "自动模式没启动，点“手动”返回"
-        } else if engine.canResume {
-            placeholder = "已暂停，点下面“继续自动”"
-        } else if engine.turns.isEmpty {
-            placeholder = "直接说话，自动识别语言"
-        } else {
-            placeholder = ""
+        switch engine.state {
+        case .ready:
+            placeholder = "点下面“开始自动”"
+        case .paused:
+            placeholder = "已暂停，点“继续自动”"
+        default:
+            placeholder = engine.turns.isEmpty ? "直接说话，自动识别语言" : ""
         }
         pane.update(turns: engine.turns, scale: scale, textColor: color, placeholder: placeholder)
         pane.setPlaying(engine.isPlaying)
-        continueButton.isHidden = !engine.canResume
         noticeLabel.text = engine.notice
         noticeLabel.isHidden = engine.notice.isEmpty
+        if engine.state != .listening && engine.state != .recognizing {
+            showLevel(0)
+        }
+    }
+
+    private func showLevel(_ level: Float) {
+        let fraction = CGFloat(max(0, min(1, Double(level) * 4)))
+        meterWidth?.constant = meterBack.bounds.width * fraction
+        meterFill.backgroundColor = .ykAccent
     }
 
     @objc private func goManual() {
@@ -276,8 +321,15 @@ final class AutoController: UIViewController {
         navigationController?.pushViewController(SettingsHomeController(), animated: true)
     }
 
-    @objc private func resumeAuto() {
-        AutoEngine.shared.resume()
+    @objc private func startTapped() {
+        switch AutoEngine.shared.state {
+        case .ready:
+            AutoEngine.shared.start()
+        case .paused:
+            AutoEngine.shared.resume()
+        default:
+            AutoEngine.shared.stop()
+        }
     }
 
     @objc private func flipPane() {

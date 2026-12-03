@@ -893,7 +893,36 @@ final class SettingsHomeController: UIViewController {
         title = "设置"
         view.backgroundColor = .ykBg
         let stack = makeForm(in: view)
+        stack.spacing = 12
+
+        func header(_ text: String) -> UILabel {
+            makeLabel(text, size: 13, color: .ykMuted, weight: .medium)
+        }
+        func separator() -> UIView {
+            let line = UIView()
+            line.backgroundColor = UIColor(white: 1, alpha: 0.10)
+            line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            return line
+        }
+        func card(_ content: UIView) -> UIView {
+            let box = UIView()
+            box.backgroundColor = .ykCard
+            box.layer.cornerRadius = 14
+            box.clipsToBounds = true
+            content.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: box.topAnchor, constant: 14),
+                content.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -14),
+                content.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+                content.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
+            ])
+            return box
+        }
+
         stack.addArrangedSubview(makeLabel("手机平时放口袋里，这里的东西设一次就行。", size: 14, color: .ykMuted))
+
+        stack.addArrangedSubview(header("翻译"))
 
         // 翻译模式：每句手动，还是我方读完自动接对方
         let modeControl = UISegmentedControl(items: ["每句手动", "自动接话"])
@@ -906,8 +935,6 @@ final class SettingsHomeController: UIViewController {
             Settings.shared.model.autoFollow = modeControl.selectedSegmentIndex == 1
             Settings.shared.save()
         }, for: .valueChanged)
-        stack.addArrangedSubview(makeRow("翻译模式", modeControl))
-        stack.addArrangedSubview(makeLabel("每句手动：只有你按了“我说/对方说”或耳机键才开始听；自动接话：我方读完自动听对方。", size: 13, color: .ykMuted))
 
         // 说完后静音多久自动结束；0 = 只能按键结束
         let silenceValue = makeLabel("", size: 14, color: .ykMuted)
@@ -927,14 +954,24 @@ final class SettingsHomeController: UIViewController {
             refreshSilenceValue()
         }, for: .valueChanged)
         refreshSilenceValue()
-        stack.addArrangedSubview(makeRow("静音自动结束", silenceValue))
-        stack.addArrangedSubview(silenceSlider)
-        stack.addArrangedSubview(makeLabel("说完后一直没声音，到点自动结束这一句；调到 0 就只按键结束。", size: 13, color: .ykMuted))
+
+        let translateContent = UIStackView(arrangedSubviews: [
+            makeRow("翻译模式", modeControl),
+            makeLabel("每句手动：只有你按了“我说/对方说”或耳机键才开始听；自动接话：我方读完自动听对方。", size: 13, color: .ykMuted),
+            separator(),
+            makeRow("静音自动结束", silenceValue),
+            silenceSlider,
+            makeLabel("说完后一直没声音，到点自动结束这一句；调到 0 就只按键结束。", size: 13, color: .ykMuted),
+        ])
+        translateContent.axis = .vertical
+        translateContent.spacing = 10
+        stack.addArrangedSubview(card(translateContent))
 
         stack.addArrangedSubview(makeNavRow("自动模式", "安静环境用；设置中文播报成马来语还是英语") { [weak self] in
             self?.navigationController?.pushViewController(AutoSettingsController(), animated: true)
         })
 
+        stack.addArrangedSubview(header("声音"))
         stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音、调外放音量") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
@@ -946,21 +983,75 @@ final class SettingsHomeController: UIViewController {
                 self?.navigationController?.pushViewController(vc, animated: false)
             }
         })
-        stack.addArrangedSubview(makeNavRow("显示", "字号、文字颜色，带实时预览") { [weak self] in
-            self?.navigationController?.pushViewController(DisplayController(), animated: true)
-        })
-        stack.addArrangedSubview(makeNavRow("连接", "后端地址和 Key") { [weak self] in
-            self?.navigationController?.pushViewController(ConnectionController(firstRun: false), animated: true)
-        })
         stack.addArrangedSubview(makeNavRow("朗读", "播报语言（马来语/英语）、语速、音色、试听") { [weak self] in
             self?.navigationController?.pushViewController(SpeechController(), animated: true)
         })
+
+        stack.addArrangedSubview(header("界面"))
+        stack.addArrangedSubview(makeNavRow("显示", "字号、文字颜色，带实时预览") { [weak self] in
+            self?.navigationController?.pushViewController(DisplayController(), animated: true)
+        })
+
+        stack.addArrangedSubview(header("连接"))
+        stack.addArrangedSubview(makeNavRow("连接", "后端地址和 Key") { [weak self] in
+            self?.navigationController?.pushViewController(ConnectionController(firstRun: false), animated: true)
+        })
+
+        stack.addArrangedSubview(header("其他"))
         stack.addArrangedSubview(makeNavRow("诊断", "日志和设备信息") { [weak self] in
             self?.navigationController?.pushViewController(DiagnosticsController(), animated: true)
         })
+        stack.addArrangedSubview(makeNavRow("关于译口袋", "版本、系统介绍和版权") { [weak self] in
+            self?.navigationController?.pushViewController(AboutController(), animated: true)
+        })
+
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        stack.addArrangedSubview(makeLabel("译口袋 \(version)（\(build)）", size: 13, color: .ykMuted))
+        let footer = makeLabel("译口袋 \(version)（\(build)）", size: 12, color: .ykMuted)
+        footer.textAlignment = .center
+        stack.addArrangedSubview(footer)
+    }
+}
+
+// MARK: - 关于
+
+final class AboutController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "关于译口袋"
+        view.backgroundColor = .ykBg
+        let stack = makeForm(in: view)
+
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+
+        let card = UIView()
+        card.backgroundColor = .ykCard
+        card.layer.cornerRadius = 16
+        card.clipsToBounds = true
+        let name = makeLabel("译口袋", size: 28, color: .ykFg, weight: .bold)
+        let english = makeLabel("LiveTranslate Pocket", size: 13, color: .ykMuted)
+        let versionLabel = makeLabel("版本 \(version)（\(build)）", size: 14, color: .ykAccent)
+        let intro = makeLabel("面向中文、英语、马来语的现场对话翻译工具。按键控制、一次一人，支持手动模式和安静环境下的自动模式。", size: 14, color: .ykFg)
+        let manual = makeLabel("· 手动模式：按“我说 / 对方说”，一次只翻一个人；两栏各自滚动，可翻转给对方看。", size: 13, color: .ykMuted)
+        let auto = makeLabel("· 自动模式：一直听，中文按设置的路线播报马来语或英语；英文、马来文播报中文；放音时停麦。", size: 13, color: .ykMuted)
+        let backend = makeLabel("后端：LiveTranslatePro\n语音识别 / 翻译 / 朗读由公司后端提供。", size: 13, color: .ykMuted)
+        let content = UIStackView(arrangedSubviews: [name, english, versionLabel, intro, manual, auto, backend])
+        content.axis = .vertical
+        content.spacing = 10
+        content.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
+            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+        ])
+        stack.addArrangedSubview(card)
+
+        let copyright = makeLabel("© 2026 老爹。保留所有权利。\n本工具仅用于本人授权的现场翻译。", size: 12, color: .ykMuted)
+        copyright.textAlignment = .center
+        stack.addArrangedSubview(copyright)
     }
 }
 
