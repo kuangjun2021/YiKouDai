@@ -278,7 +278,7 @@ final class TurnPaneView: UIView {
                                                      showOriginal: showOriginal, scale: scale, textColor: textColor))
             } else {
                 content.addArrangedSubview(olderBlock(turn, who: who, spokenLang: spokenLang,
-                                                      scale: scale, textColor: textColor))
+                                                      showOriginal: showOriginal, scale: scale, textColor: textColor))
             }
         }
         setNeedsLayout()
@@ -298,19 +298,29 @@ final class TurnPaneView: UIView {
         stack.axis = .vertical
         stack.spacing = 4
         if !text.sub.isEmpty { stack.addArrangedSubview(sub) }
-        if showOriginal && !text.original.isEmpty { stack.addArrangedSubview(original) }
+        if showOriginal && !text.original.isEmpty && !(who == .them && turn.source.lowercased() == "zh") {
+            stack.addArrangedSubview(original)
+        }
         return stack
     }
 
-    /// 旧消息：完整换行显示，字号比最新一条小一点，不再截成一行
+    /// 旧消息：主译文 + 另一种译文/原文，完整换行，不再截成一行
     private func olderBlock(_ turn: Engine.Turn, who: Engine.Who, spokenLang: String,
-                            scale: CGFloat, textColor: UIColor) -> UIView {
+                            showOriginal: Bool, scale: CGFloat, textColor: UIColor) -> UIView {
         let text = texts(turn, who: who, spokenLang: spokenLang)
         let tag = makeLabel(text.tag, size: 11, color: .ykMuted)
         let main = makeLabel(text.main, size: 20 * scale, color: textColor)
         let stack = UIStackView(arrangedSubviews: [tag, main])
         stack.axis = .vertical
         stack.spacing = 3
+        // 上半栏：旧消息也补“另一种译文”，对方看英语或马来语都行
+        if who == .me && !text.sub.isEmpty {
+            stack.addArrangedSubview(makeLabel(text.sub, size: 12 * scale, color: textColor.withAlphaComponent(0.9)))
+        }
+        // 原文：上半栏是我说的中文（翻过去时隐藏）；下半栏是对方的外语原文，识别成中文时不重复
+        if showOriginal && !text.original.isEmpty && !(who == .them && turn.source.lowercased() == "zh") {
+            stack.addArrangedSubview(makeLabel(text.original, size: 12 * scale, color: .ykMuted, lines: 2))
+        }
         return stack
     }
 
