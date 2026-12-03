@@ -91,8 +91,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onTurnsChange?()
         onStateChange?()
         onNotice?()
-        SoundBoard.shared.startKeepingAlive()
         Capture.setupSession()
+        SoundBoard.shared.startKeepingAlive()
         do {
             try Capture.shared.start(channel: 0, onPacket: { [weak self] data in
                 DispatchQueue.main.async { self?.handlePacket(data) }
@@ -265,6 +265,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private func handleResult(_ result: Result<Transcription, Error>) {
         resultWork?.cancel(); resultWork = nil
         guard listening, state == .recognizing else { return }
+        silenceWork?.cancel(); silenceWork = nil
+        inUtterance = false
+        session = nil
         switch result {
         case .failure(let error):
             state = .listening
