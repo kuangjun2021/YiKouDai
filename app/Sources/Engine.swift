@@ -535,7 +535,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func play(_ data: Data, who: Who?) {
-        guard let player = try? AVAudioPlayer(data: data) else {
+        let boosted = Loudness.boost(data, enabled: Settings.shared.model.loudBoost)
+        log("朗读音频：" + boosted.note)
+        guard let player = try? AVAudioPlayer(data: boosted.data) else {
             log("朗读的声音放不出来")
             setState(.idle)
             playingWho = nil
@@ -685,8 +687,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         Backend.shared.tts(text: spoken.text, lang: spoken.lang, voice: Self.voice(for: spoken.lang),
                            rate: Self.rate(for: spoken.lang), terms: false) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self, case .success(let speech) = result,
-                  let player = try? AVAudioPlayer(data: speech.data) else { return }
+                guard let self = self, case .success(let speech) = result else { return }
+                let boosted = Loudness.boost(speech.data, enabled: Settings.shared.model.loudBoost)
+                self.log("报语言音频：" + boosted.note)
+                guard let player = try? AVAudioPlayer(data: boosted.data) else { return }
                 self.announcer = player
                 player.prepareToPlay()
                 player.play()
@@ -713,7 +717,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                 case .failure(let error):
                     done("失败（等了 \(waited) 秒）：\(Self.describe(error))")
                 case .success(let speech):
-                    if let player = try? AVAudioPlayer(data: speech.data) {
+                    let boosted = Loudness.boost(speech.data, enabled: Settings.shared.model.loudBoost)
+                    self?.log("试听音频：" + boosted.note)
+                    if let player = try? AVAudioPlayer(data: boosted.data) {
                         self?.announcer = player
                         player.prepareToPlay()
                         player.play()

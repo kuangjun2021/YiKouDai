@@ -1,5 +1,6 @@
 import UIKit
 import AVFoundation
+import MediaPlayer
 
 extension UIColor {
     static let ykBg = UIColor(red: 0.055, green: 0.09, blue: 0.19, alpha: 1)
@@ -700,7 +701,7 @@ final class HelpController: UIViewController {
 
         stack.addArrangedSubview(section("屏幕上的按钮", """
         · 上半区是我说的话（翻给对方看），下半区是对方说的话（给我看）。
-        · 每半区最新的完整显示，上一条压成一行；装不下时从旧的开始裁。
+        · 每半区最新的完整显示，旧消息也保留另一种译文和原文；装不下时从旧的开始裁。
         · 每块右上角一个圆按钮：▶ 重播这一栏最新一条；播放时变成 ■，点 ■ 停止。
         · “翻转”：只把上半区转 180° 给对面看，下半区不动。
         · 字号和文字颜色在 设置 → 显示 里调，带实时预览。
@@ -716,6 +717,7 @@ final class HelpController: UIViewController {
         stack.addArrangedSubview(section("声音设备（设置 → 声音设备）", """
         · 录入：手机麦、Lightning 无线麦、蓝牙耳机麦，点哪个用哪个。
         · 播放：自动（耳机/蓝牙音箱）或手机扬声器。
+        · 外放太小：把“系统音量”拉到 100%，打开“外放增强”；还听不清就接蓝牙音箱。
         · 注意：选蓝牙耳机麦，耳机上的按键可能不能用；要按键就换回手机麦或 Lightning 麦。
         """))
 
@@ -883,7 +885,7 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(silenceSlider)
         stack.addArrangedSubview(makeLabel("说完后一直没声音，到点自动结束这一句；调到 0 就只按键结束。", size: 13, color: .ykMuted))
 
-        stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音") { [weak self] in
+        stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音、调外放音量") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
         })
         stack.addArrangedSubview(makeNavRow("耳机手势", "双击/三击分别管我说还是对方说") { [weak self] in
@@ -1174,6 +1176,12 @@ final class MicController: UIViewController {
     private let outputStack = UIStackView()
     private let warningLabel = makeLabel("", size: 13, color: .ykAmber)
     private let levelLabel = makeLabel("", size: 14, color: .ykMuted)
+    private let routeLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let volumeLabel = makeLabel("", size: 14, color: .ykFg)
+    private let outTestLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let boostSwitch = UISwitch()
+    private var volumeObservation: NSKeyValueObservation?
+    private var routeObserver: NSObjectProtocol?
     private var picked: AVAudioSessionPortDescription?
     private var testing = false
     private var testWork: DispatchWorkItem?
@@ -1204,13 +1212,81 @@ final class MicController: UIViewController {
 
         stack.addArrangedSubview(makeLabel("从哪放声音", size: 13, color: .ykMuted))
         stack.addArrangedSubview(outputStack)
-        let soundButton = makeButton("放一声试试", size: 17, weight: .medium, radius: 14, height: 48)
+        stack.addArrangedSubview(routeLabel)
+        stack.addArrangedSubview(makeLabel("系统音量（上面这条外放通道）", size: 13, color: .ykMuted))
+        let volumeHolder = UIView()
+        volumeHolder.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let volumeView = MPVolumeView()
+        volumeView.showsRouteButton = false
+        volumeView.translatesAutoresizingMaskIntoConstraints = false
+        volumeHolder.addSubview(volumeView)
+        NSLayoutConstraint.activate([
+            volumeView.leadingAnchor.constraint(equalTo: volumeHolder.leadingAnchor),
+            volumeView.trailingAnchor.constraint(equalTo: volumeHolder.trailingAnchor),
+            volumeView.topAnchor.constraint(equalTo: volumeHolder.topAnchor),
+            volumeView.bottomAnchor.constraint(equalTo: volumeHolder.bottomAnchor),
+        ])
+        stack.addArrangedSubview(volumeHolder)
+        stack.addArrangedSubview(volumeLabel)
+
+        let boostRow = UIStackView()
+        boostRow.axis = .horizontal
+        boostRow.alignment = .center
+        boostRow.spacing = 12
+        boostRow.addArrangedSubview(makeLabel("外放增强（车间用）", size: 15, color: .ykFg))
+        boostRow.addArrangedSubview(boostSwitch)
+        boostSwitch.isOn = Settings.shared.model.loudBoost
+        boostSwitch.onTintColor = .ykAccent
+        boostSwitch.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            Settings.shared.model.loudBoost = self.boostSwitch.isOn
+            Settings.shared.save()
+            Engine.shared.note(self.boostSwitch.isOn ? "外放增强：开" : "外放增强：关")
+        }, for: .valueChanged)
+        stack.addArrangedSubview(boostRow)
+        stack.addArrangedSubview(makeLabel("把朗读声拉到接近满刻度，可能有一点点失真；接蓝牙音箱时可以关。", size: 13, color: .ykMuted))
+
+        let soundButton = makeButton("放一声提示音", size: 17, weight: .medium, radius: 14, height: 48)
         soundButton.addAction(UIAction { _ in
             SoundBoard.shared.play(.startMe)
         }, for: .touchUpInside)
         stack.addArrangedSubview(soundButton)
-        stack.addArrangedSubview(makeLabel("“自动”会跟着插着的耳机或连着的蓝牙音箱走；“手机扬声器”强制用手机外放。", size: 13, color: .ykMuted))
+        let speechButton = makeButton("试外放（真实朗读）", size: 17, weight: .medium, radius: 14, height: 48)
+        speechButton.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            self.outTestLabel.textColor = .ykMuted
+            self.outTestLabel.text = "正在合成测试音…"
+            let lang = Settings.shared.model.theirLanguage == "en" ? "en" : "ms"
+            Engine.shared.previewSpeech(lang: lang) { [weak self] message in
+                self?.outTestLabel.text = message
+            }
+        }, for: .touchUpInside)
+        stack.addArrangedSubview(speechButton)
+        stack.addArrangedSubview(outTestLabel)
+        stack.addArrangedSubview(makeLabel("“自动”会跟着插着的耳机或连着的蓝牙音箱走；“手机扬声器”强制用手机外放。试外放走的是真实朗读链路，和给同事播报一样。", size: 13, color: .ykMuted))
+
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateVolume() }
+        }
+        routeObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                                              object: nil, queue: .main) { [weak self] _ in
+            self?.updateVolume()
+            self?.updateRoute()
+        }
         refresh()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        updateVolume()
+        updateRoute()
+    }
+
+    deinit {
+        volumeObservation?.invalidate()
+        if let routeObserver = routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -1274,6 +1350,38 @@ final class MicController: UIViewController {
                 self?.refresh()
             }, for: .touchUpInside)
             outputStack.addArrangedSubview(button)
+        }
+        updateVolume()
+        updateRoute()
+    }
+
+    private func updateVolume() {
+        let value = AVAudioSession.sharedInstance().outputVolume
+        let percent = Int((value * 100).rounded())
+        volumeLabel.text = percent >= 99 ? "当前 \(percent)%，已经最大" : "当前 \(percent)%，车间请拉到 100%"
+        volumeLabel.textColor = percent >= 99 ? .ykAccent : .ykAmber
+    }
+
+    private func updateRoute() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        if outputs.isEmpty {
+            routeLabel.text = "当前出声：没有输出"
+            return
+        }
+        let names = outputs.map { "\($0.portName)（\(Self.portKind($0.portType))）" }
+        routeLabel.text = "当前出声：" + names.joined(separator: " + ")
+    }
+
+    private static func portKind(_ type: AVAudioSession.Port) -> String {
+        switch type {
+        case .builtInSpeaker: return "手机底部扬声器"
+        case .builtInReceiver: return "听筒"
+        case .headphones: return "有线耳机"
+        case .bluetoothA2DP: return "蓝牙音箱"
+        case .bluetoothLE: return "蓝牙耳机"
+        case .usbAudio: return "USB 音频"
+        case .headsetMic: return "耳机麦"
+        default: return type.rawValue
         }
     }
 

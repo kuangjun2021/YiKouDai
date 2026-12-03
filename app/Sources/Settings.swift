@@ -47,6 +47,8 @@ final class Settings {
         // 主页大字卡的字号倍数和文字颜色
         var cardFontScale: Double = 1.0
         var cardTextColor = "#EAF0FA"
+        // 外放增强：把朗读音频的峰值拉到接近满刻度，车间用；默认开
+        var loudBoost = true
 
         init() {}
 
@@ -78,6 +80,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .speechRate) { speechRate = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .cardTextColor) { cardTextColor = v }
+            if let v = try c.decodeIfPresent(Bool.self, forKey: .loudBoost) { loudBoost = v }
         }
     }
 
