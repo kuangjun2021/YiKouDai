@@ -276,16 +276,22 @@ final class AutoController: UIViewController {
         switch engine.state {
         case .ready:
             startButton.setTitle("开始自动", for: .normal)
-            startButton.backgroundColor = .ykAccent
-            startButton.setTitleColor(.ykBg, for: .normal)
+            startButton.backgroundColor = UIColor.ykAccent.withAlphaComponent(0.18)
+            startButton.setTitleColor(.ykAccent, for: .normal)
+            startButton.layer.borderWidth = 1
+            startButton.layer.borderColor = UIColor.ykAccent.withAlphaComponent(0.40).cgColor
         case .paused:
             startButton.setTitle("继续自动", for: .normal)
-            startButton.backgroundColor = .ykAccent
-            startButton.setTitleColor(.ykBg, for: .normal)
+            startButton.backgroundColor = UIColor.ykAccent.withAlphaComponent(0.18)
+            startButton.setTitleColor(.ykAccent, for: .normal)
+            startButton.layer.borderWidth = 1
+            startButton.layer.borderColor = UIColor.ykAccent.withAlphaComponent(0.40).cgColor
         default:
             startButton.setTitle("停止", for: .normal)
-            startButton.backgroundColor = .ykAmber
-            startButton.setTitleColor(.ykBg, for: .normal)
+            startButton.backgroundColor = UIColor.ykAmber.withAlphaComponent(0.16)
+            startButton.setTitleColor(.ykAmber, for: .normal)
+            startButton.layer.borderWidth = 1
+            startButton.layer.borderColor = UIColor.ykAmber.withAlphaComponent(0.38).cgColor
         }
         let scale = CGFloat(Settings.shared.model.cardFontScale)
         let color = UIColor.ykHex(Settings.shared.model.cardTextColor)
