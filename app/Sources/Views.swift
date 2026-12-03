@@ -514,12 +514,12 @@ final class MainController: UIViewController {
         mePane.heightAnchor.constraint(equalTo: themPane.heightAnchor).isActive = true
         stack.axis = .vertical
         stack.spacing = 6
-        stack.setCustomSpacing(10, after: topRow)
+        stack.setCustomSpacing(2, after: topRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            // 顶部留白与自动页统一；待命/按钮和电平条之间留 10pt
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 0),
+            // 顶部与自动页统一；待命/按钮和电平条之间留 2pt
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: -4),
             // 两边留白从 20 收到 10，对话面板整体加宽，文字离屏幕边仍有余量
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),

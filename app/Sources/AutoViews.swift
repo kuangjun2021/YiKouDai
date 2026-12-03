@@ -227,11 +227,11 @@ final class AutoController: UIViewController {
         let stack = UIStackView(arrangedSubviews: [topRow, meterBack, pane, startButton, bottomRow, noticeLabel])
         stack.axis = .vertical
         stack.spacing = 8
-        stack.setCustomSpacing(10, after: topRow)
+        stack.setCustomSpacing(2, after: topRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 0),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: -4),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
             stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
