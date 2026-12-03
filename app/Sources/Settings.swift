@@ -42,6 +42,8 @@ final class Settings {
         var gestureTripleAction = "them"
         // 我方译文读哪种：auto 跟随对方上一句，或固定 ms / en
         var theirLanguage = "auto"
+        // 自动模式：听到中文时播报成哪一种（只一个），ms / en；与手动模式互不影响
+        var autoBroadcastTarget = "ms"
         // 语速：slow / normal / fast
         var speechRate = "normal"
         // 主页大字卡的字号倍数和文字颜色
@@ -77,6 +79,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .commandForDouble) { commandForDouble = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .commandForTriple) { commandForTriple = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .theirLanguage) { theirLanguage = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .autoBroadcastTarget) { autoBroadcastTarget = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .speechRate) { speechRate = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .cardTextColor) { cardTextColor = v }

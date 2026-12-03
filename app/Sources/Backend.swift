@@ -99,6 +99,17 @@ final class AsrSession {
         }
     }
 
+    /// 自动模式切走/暂停时直接扔掉这次识别，不回调
+    func cancel() {
+        queue.async { [weak self] in
+            guard let self = self, !self.finished else { return }
+            self.finished = true
+            self.stopTimers()
+            self.onResult = nil
+            self.close()
+        }
+    }
+
     private func flushAndStop() {
         drainTimer?.cancel()
         while !outgoing.isEmpty { sendRaw(.data(outgoing.removeFirst())) }

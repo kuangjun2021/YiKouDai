@@ -29,7 +29,7 @@ extension UIColor {
 
 // MARK: - 小工具
 
-private func makeLabel(_ text: String, size: CGFloat, color: UIColor,
+func makeLabel(_ text: String, size: CGFloat, color: UIColor,
                        weight: UIFont.Weight = .regular, lines: Int = 0) -> UILabel {
     let label = UILabel()
     label.text = text
@@ -39,7 +39,7 @@ private func makeLabel(_ text: String, size: CGFloat, color: UIColor,
     return label
 }
 
-private func makeButton(_ title: String, size: CGFloat = 17, weight: UIFont.Weight = .semibold,
+func makeButton(_ title: String, size: CGFloat = 17, weight: UIFont.Weight = .semibold,
                         color: UIColor = .ykFg, background: UIColor = .ykCard,
                         radius: CGFloat = 16, height: CGFloat = 56) -> UIButton {
     let button = UIButton(type: .system)
@@ -62,7 +62,7 @@ private func makeLink(_ title: String) -> UIButton {
 }
 
 /// 主页顶部的小按钮：字比重播按钮还小一点，底色和重播按钮一致
-private func makePillLink(_ title: String) -> UIButton {
+func makePillLink(_ title: String) -> UIButton {
     let button = UIButton(type: .system)
     button.setTitle(title, for: .normal)
     button.setTitleColor(.ykFg, for: .normal)
@@ -75,7 +75,7 @@ private func makePillLink(_ title: String) -> UIButton {
 }
 
 /// 主页最底下的小胶囊：操作说明 / 对话记录
-private func makeSmallPill(_ title: String) -> UIButton {
+func makeSmallPill(_ title: String) -> UIButton {
     let button = UIButton(type: .system)
     button.setTitle(title, for: .normal)
     button.setTitleColor(.ykFg, for: .normal)
@@ -123,7 +123,7 @@ private func makeField(_ placeholder: String) -> UITextField {
 }
 
 /// 一页的内容放在能滚动的框里，键盘弹出来也不会挡住
-private func makeForm(in view: UIView) -> UIStackView {
+func makeForm(in view: UIView) -> UIStackView {
     let scroll = UIScrollView()
     scroll.keyboardDismissMode = .interactive
     scroll.alwaysBounceVertical = true
@@ -385,6 +385,8 @@ final class MainController: UIViewController {
     /// 这一下是不是“从待命开始听”的那一下。第一下松手不能当成结束，后面再点一下才算
     private var pressStartedTurn: [ObjectIdentifier: Bool] = [:]
     private var flipped = false
+    /// 进自动模式前手动是开着的；从自动页回来要恢复手动
+    private var suspendedForAuto = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -407,6 +409,8 @@ final class MainController: UIViewController {
         linkGap.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let historyLink = makePillLink("历史")
         historyLink.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        let autoLink = makePillLink("自动")
+        autoLink.addTarget(self, action: #selector(openAuto), for: .touchUpInside)
         let settingsLink = makePillLink("设置")
         settingsLink.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
         powerButton.setTitle("退出", for: .normal)
@@ -417,7 +421,7 @@ final class MainController: UIViewController {
         powerButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         powerButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         powerButton.addTarget(self, action: #selector(togglePower), for: .touchUpInside)
-        let topRow = UIStackView(arrangedSubviews: [stateRow, linkGap, historyLink, settingsLink, powerButton])
+        let topRow = UIStackView(arrangedSubviews: [stateRow, linkGap, autoLink, historyLink, settingsLink, powerButton])
         topRow.axis = .horizontal
         topRow.alignment = .center
         topRow.spacing = 8
@@ -536,6 +540,10 @@ final class MainController: UIViewController {
         }
         mePane.setPlaying(Engine.shared.playingWho == .me)
         themPane.setPlaying(Engine.shared.playingWho == .them)
+        if suspendedForAuto {
+            suspendedForAuto = false
+            Engine.shared.wake()
+        }
         render()
     }
 
@@ -678,6 +686,14 @@ final class MainController: UIViewController {
         navigationController?.pushViewController(HistoryController(), animated: true)
     }
 
+    /// 进自动模式：手动先让出麦克风和音频会话，自动页回来时再恢复
+    @objc private func openAuto() {
+        let wasRunning = !Engine.shared.isDormant
+        if wasRunning { Engine.shared.sleep() }
+        suspendedForAuto = wasRunning
+        navigationController?.pushViewController(AutoController(), animated: false)
+    }
+
     @objc private func openSettings() {
         navigationController?.pushViewController(SettingsHomeController(), animated: true)
     }
@@ -734,6 +750,14 @@ final class HelpController: UIViewController {
         · 每句手动：每次都要你按了才开始听（默认）。
         · 自动接话：我说完并朗读完，自动接着听对方。
         · 静音自动结束：说完后静音多少秒自动收尾；0 = 只能按键结束。
+        """))
+
+        stack.addArrangedSubview(section("自动模式（安静环境）", """
+        · 主页顶部“自动”进入自动页；自动页顶部“手动”回来。
+        · 一直听，按语言走：中文→设置里选的马来语或英语（只一个）；英文/马来文→中文。
+        · 只有一个翻译面板；最新一条在最上面，上滑看历史；▶ 重播最新一条；“翻转”给对面看。
+        · 放音时停麦；两个人同时说会漏；没人说话 2 分钟自动暂停，点“继续自动”。
+        · 路线在 设置 → 自动模式 里改，默认马来语；自动模式不影响手动模式。
         """))
 
         stack.addArrangedSubview(section("声音设备（设置 → 声音设备）", """
@@ -906,6 +930,10 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeRow("静音自动结束", silenceValue))
         stack.addArrangedSubview(silenceSlider)
         stack.addArrangedSubview(makeLabel("说完后一直没声音，到点自动结束这一句；调到 0 就只按键结束。", size: 13, color: .ykMuted))
+
+        stack.addArrangedSubview(makeNavRow("自动模式", "安静环境用；设置中文播报成马来语还是英语") { [weak self] in
+            self?.navigationController?.pushViewController(AutoSettingsController(), animated: true)
+        })
 
         stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音、调外放音量") { [weak self] in
             self?.navigationController?.pushViewController(MicController(), animated: true)
