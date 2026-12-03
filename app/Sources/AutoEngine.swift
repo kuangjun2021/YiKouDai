@@ -526,7 +526,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func log(_ line: String) {
-        Engine.shared.note("自动：" + line)
+        Engine.shared.note(line.hasPrefix("自动") ? line : "自动：" + line)
     }
 
     private static func voice(for lang: String) -> String {
