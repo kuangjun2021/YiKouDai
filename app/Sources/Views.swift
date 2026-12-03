@@ -514,12 +514,12 @@ final class MainController: UIViewController {
         mePane.heightAnchor.constraint(equalTo: themPane.heightAnchor).isActive = true
         stack.axis = .vertical
         stack.spacing = 6
-        stack.setCustomSpacing(0, after: topRow)
+        stack.setCustomSpacing(10, after: topRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            // 整行真的往上贴：之前只收行高和间距、锚点没动，所以看不出上移
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: -12),
+            // 顶部留出状态栏间隙；待命/按钮和电平条之间也留 10pt，不贴在一起
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
             // 两边留白从 20 收到 10，对话面板整体加宽，文字离屏幕边仍有余量
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
