@@ -518,8 +518,8 @@ final class MainController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            // 顶部留出状态栏间隙；待命/按钮和电平条之间也留 10pt，不贴在一起
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            // 顶部留白与自动页统一；待命/按钮和电平条之间留 10pt
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 0),
             // 两边留白从 20 收到 10，对话面板整体加宽，文字离屏幕边仍有余量
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
