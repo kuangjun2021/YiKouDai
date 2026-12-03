@@ -62,6 +62,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private var resultWork: DispatchWorkItem?
     private var speechGuard: DispatchWorkItem?
     private var player: AVAudioPlayer?
+    /// TTS 放完后先闭嘴 0.45 秒，别把喇叭余音当成下一句
+    private var listenAfter = Date()
 
     private override init() { super.init() }
 
@@ -85,6 +87,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         session = nil
         notice = ""
         state = .listening
+        listenAfter = Date()
         onTurnsChange?()
         onStateChange?()
         onNotice?()
@@ -175,6 +178,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         state = .listening
         notice = ""
         preRoll.removeAll()
+        listenAfter = Date()
         onStateChange?()
         onNotice?()
         resetIdle()
@@ -184,7 +188,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     // MARK: - 听
 
     private func handleLevel(_ level: Float) {
-        guard listening else { return }
+        guard listening, Date() >= listenAfter else { return }
         if inUtterance {
             // 正在录这一句：有声音就把静音计时往后推
             if level > Settings.shared.model.speechThreshold { scheduleSilence() }
@@ -199,7 +203,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func handlePacket(_ data: Data) {
-        guard listening else { return }
+        guard listening, Date() >= listenAfter else { return }
         if inUtterance {
             session?.sendAudio(data)
         } else if state == .listening {
@@ -382,6 +386,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             player.stop()
+            self.listenAfter = Date().addingTimeInterval(0.45)
             self.state = .listening
             self.onPlayingChange?(false)
             self.onStateChange?()
@@ -397,6 +402,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             player = nil
             speechGuard?.cancel(); speechGuard = nil
             isPlaying = false
+            listenAfter = Date().addingTimeInterval(0.35)
             state = .listening
             onPlayingChange?(false)
             onStateChange?()
@@ -414,6 +420,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
+            self.listenAfter = Date().addingTimeInterval(0.45)
             self.state = .listening
             self.onPlayingChange?(false)
             self.onStateChange?()
@@ -427,6 +434,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
+            self.listenAfter = Date().addingTimeInterval(0.35)
             self.state = .listening
             self.notice = "声音解码失败"
             self.onPlayingChange?(false)

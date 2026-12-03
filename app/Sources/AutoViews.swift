@@ -252,7 +252,9 @@ final class AutoController: UIViewController {
         let scale = CGFloat(Settings.shared.model.cardFontScale)
         let color = UIColor.ykHex(Settings.shared.model.cardTextColor)
         let placeholder: String
-        if engine.canResume {
+        if engine.state == .paused && !engine.canResume {
+            placeholder = "自动模式没启动，点“手动”返回"
+        } else if engine.canResume {
             placeholder = "已暂停，点下面“继续自动”"
         } else if engine.turns.isEmpty {
             placeholder = "直接说话，自动识别语言"
