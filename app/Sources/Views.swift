@@ -202,6 +202,8 @@ final class TurnPaneView: UIView {
     private let playButton = UIButton(type: .system)
     private let scroll = UIScrollView()
     private let content = UIStackView()
+    /// 这一栏最新一条的对象身份；只有换了新一条才回到顶部，当前这条文字更新不打断翻历史
+    private var lastLatestID: ObjectIdentifier?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -209,8 +211,10 @@ final class TurnPaneView: UIView {
         clipsToBounds = true
         layer.cornerRadius = 18
         layer.borderWidth = 1.5
-        scroll.isScrollEnabled = false
+        scroll.isScrollEnabled = true
         scroll.showsVerticalScrollIndicator = false
+        scroll.alwaysBounceVertical = true
+        scroll.contentInsetAdjustmentBehavior = .never
         scroll.translatesAutoresizingMaskIntoConstraints = false
         content.axis = .vertical
         content.spacing = 10
@@ -261,14 +265,19 @@ final class TurnPaneView: UIView {
 
     func update(turns: [Engine.Turn], who: Engine.Who, spokenLang: String,
                 showOriginal: Bool, scale: CGFloat, textColor: UIColor, placeholder: String) {
+        let latestID = turns.last.map(ObjectIdentifier.init)
+        let latestChanged = latestID != lastLatestID
+        lastLatestID = latestID
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if turns.isEmpty {
             content.addArrangedSubview(makeLabel(placeholder, size: 14, color: .ykMuted))
             setNeedsLayout()
+            if latestChanged { scrollToTop() }
             return
         }
         for (index, turn) in turns.reversed().enumerated() {
-            if index > 0 {
+            // 最新一条和第一条历史之间不加分割线；旧消息之间保留细线
+            if index > 1 {
                 let line = UIView()
                 line.backgroundColor = UIColor(white: 1, alpha: 0.12)
                 line.heightAnchor.constraint(equalToConstant: 1).isActive = true
@@ -283,6 +292,16 @@ final class TurnPaneView: UIView {
             }
         }
         setNeedsLayout()
+        if latestChanged { scrollToTop() }
+    }
+
+    /// 回到内容顶部（最新一条）。翻到对面时也调用，保证同事先看到最新
+    func scrollToTop(animated: Bool = false) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.layoutIfNeeded()
+            self.scroll.setContentOffset(.zero, animated: animated)
+        }
     }
 
     // MARK: 内容
@@ -637,6 +656,8 @@ final class MainController: UIViewController {
         flipButton.setTitle(flipped ? "翻回来" : "翻转", for: .normal)
         // 翻过去时隐藏中文原文（那是给我看的），翻回来再显示
         renderPanes()
+        // 翻到哪一面都先回到最新一条，别让同事看到停在很早的历史
+        mePane.scrollToTop(animated: false)
     }
 
     @objc private func openHelp() {
@@ -701,9 +722,10 @@ final class HelpController: UIViewController {
 
         stack.addArrangedSubview(section("屏幕上的按钮", """
         · 上半区是我说的话（翻给对方看），下半区是对方说的话（给我看）。
-        · 每半区最新的完整显示，旧消息也保留另一种译文和原文；装不下时从旧的开始裁。
+        · 每半区各自上下滑动看历史，没有滚动条；最新一条在最上面，新消息来了自动回到顶部。旧消息也保留另一种译文和原文。
+        · 两个半区各滚各的，互不影响。
         · 每块右上角一个圆按钮：▶ 重播这一栏最新一条；播放时变成 ■，点 ■ 停止。
-        · “翻转”：只把上半区转 180° 给对面看，下半区不动。
+        · “翻转”：只把上半区转 180° 给对面看，下半区不动；翻过去后同事在那一栏向上滑看历史，翻回来时回到顶部。
         · 字号和文字颜色在 设置 → 显示 里调，带实时预览。
         · 右上角“退出”：关掉后台保活省电，耳机键回到系统音乐；要用时点“开启”。
         """))
