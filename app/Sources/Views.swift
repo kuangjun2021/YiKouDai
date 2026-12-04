@@ -1313,6 +1313,7 @@ final class GestureController: UIViewController {
 final class MicController: UIViewController {
     private let currentLabel = makeLabel("", size: 15, color: .ykFg)
     private let actualLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let rateLabel = makeLabel("", size: 13, color: .ykMuted)
     private let listStack = UIStackView()
     private let outputStack = UIStackView()
     private let warningLabel = makeLabel("", size: 13, color: .ykAmber)
@@ -1341,6 +1342,7 @@ final class MicController: UIViewController {
         stack.addArrangedSubview(makeLabel("录入和播放分开选，点一下马上生效。", size: 14, color: .ykMuted))
         stack.addArrangedSubview(currentLabel)
         stack.addArrangedSubview(actualLabel)
+        stack.addArrangedSubview(rateLabel)
         stack.addArrangedSubview(makeLabel("用哪个麦录入", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
         let refreshButton = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
@@ -1401,6 +1403,7 @@ final class MicController: UIViewController {
             Settings.shared.model.denoiseMode = self.denoiseSwitch.isOn ? "rnnoise" : "off"
             Settings.shared.save()
             Engine.shared.note(self.denoiseSwitch.isOn ? "实时降噪：RNNoise 开" : "实时降噪：关")
+            self.updateInputStatus()
         }, for: .valueChanged)
         stack.addArrangedSubview(denoiseRow)
         stack.addArrangedSubview(makeLabel("只对 48k 麦克风生效；会多耗一点电。先开这个在车间试，下一句开始生效。", size: 13, color: .ykMuted))
@@ -1439,6 +1442,7 @@ final class MicController: UIViewController {
         super.viewWillAppear(animated)
         updateVolume()
         updateRoute()
+        updateInputStatus()
     }
 
     deinit {
@@ -1465,6 +1469,7 @@ final class MicController: UIViewController {
         } else {
             actualLabel.textColor = .ykMuted
         }
+        updateInputStatus()
 
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let options = Capture.inputOptions()
@@ -1529,6 +1534,26 @@ final class MicController: UIViewController {
         }
         let names = outputs.map { "\($0.portName)（\(Self.portKind($0.portType))）" }
         routeLabel.text = "当前出声：" + names.joined(separator: " + ")
+    }
+
+    private func updateInputStatus() {
+        let status = Capture.shared.inputStatus()
+        if status.rate <= 0 {
+            rateLabel.text = "当前录入：还没启动（按开始或试音后显示采样率）"
+            rateLabel.textColor = .ykMuted
+            return
+        }
+        let mode = Settings.shared.model.denoiseMode
+        let denoise: String
+        if mode != "rnnoise" {
+            denoise = "降噪关"
+        } else if status.denoise {
+            denoise = "RNNoise 生效"
+        } else {
+            denoise = "RNNoise 未生效（输入不是 48k）"
+        }
+        rateLabel.text = String(format: "当前录入 %.0f Hz；%@", status.rate, denoise)
+        rateLabel.textColor = (mode == "rnnoise" && !status.denoise) ? .ykAmber : .ykMuted
     }
 
     private static func portKind(_ type: AVAudioSession.Port) -> String {

@@ -213,6 +213,21 @@ final class Capture {
             }
         }
         active = true
+        let rate = Int(inRate)
+        let denoiseText: String
+        if Settings.shared.model.denoiseMode != "rnnoise" {
+            denoiseText = "降噪关"
+        } else if denoiser != nil {
+            denoiseText = "RNNoise 生效"
+        } else {
+            denoiseText = "RNNoise 未生效（输入不是 48k）"
+        }
+        Engine.shared.note("麦克风采样率 \(rate) Hz；\(denoiseText)")
+    }
+
+    /// 给设置页显示：当前输入采样率和 RNNoise 是否真的接上了
+    func inputStatus() -> (rate: Double, denoise: Bool) {
+        queue.sync { (inRate, denoiser != nil) }
     }
 
     /// 这一句结束：只停收音频，引擎保持点着（后台按键还要用）
