@@ -1321,6 +1321,7 @@ final class MicController: UIViewController {
     private let volumeLabel = makeLabel("", size: 14, color: .ykFg)
     private let outTestLabel = makeLabel("", size: 13, color: .ykMuted)
     private let boostSwitch = UISwitch()
+    private let denoiseSwitch = UISwitch()
     private var volumeObservation: NSKeyValueObservation?
     private var routeObserver: NSObjectProtocol?
     private var picked: AVAudioSessionPortDescription?
@@ -1386,6 +1387,23 @@ final class MicController: UIViewController {
         }, for: .valueChanged)
         stack.addArrangedSubview(boostRow)
         stack.addArrangedSubview(makeLabel("把朗读声拉到接近满刻度，可能有一点点失真；接蓝牙音箱时可以关。", size: 13, color: .ykMuted))
+
+        let denoiseRow = UIStackView()
+        denoiseRow.axis = .horizontal
+        denoiseRow.alignment = .center
+        denoiseRow.spacing = 12
+        denoiseRow.addArrangedSubview(makeLabel("实时降噪（RNNoise，实验）", size: 15, color: .ykFg))
+        denoiseRow.addArrangedSubview(denoiseSwitch)
+        denoiseSwitch.isOn = Settings.shared.model.denoiseMode == "rnnoise"
+        denoiseSwitch.onTintColor = .ykAccent
+        denoiseSwitch.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            Settings.shared.model.denoiseMode = self.denoiseSwitch.isOn ? "rnnoise" : "off"
+            Settings.shared.save()
+            Engine.shared.note(self.denoiseSwitch.isOn ? "实时降噪：RNNoise 开" : "实时降噪：关")
+        }, for: .valueChanged)
+        stack.addArrangedSubview(denoiseRow)
+        stack.addArrangedSubview(makeLabel("只对 48k 麦克风生效；会多耗一点电。先开这个在车间试，下一句开始生效。", size: 13, color: .ykMuted))
 
         let soundButton = makeButton("放一声提示音", size: 17, weight: .medium, radius: 14, height: 48)
         soundButton.addAction(UIAction { _ in

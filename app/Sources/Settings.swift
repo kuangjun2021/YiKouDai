@@ -51,6 +51,8 @@ final class Settings {
         var cardTextColor = "#EAF0FA"
         // 外放增强：把朗读音频的峰值拉到接近满刻度，车间用；默认开
         var loudBoost = true
+        // 手机端实时降噪：off / rnnoise（后面可加 gtcrn）
+        var denoiseMode = "off"
 
         init() {}
 
@@ -84,6 +86,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(Double.self, forKey: .cardFontScale) { cardFontScale = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .cardTextColor) { cardTextColor = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .loudBoost) { loudBoost = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .denoiseMode) { denoiseMode = v }
         }
     }
 

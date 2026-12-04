@@ -18,8 +18,12 @@ settings:
     ENABLE_BITCODE: "NO"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: "NO"
     GCC_TREAT_WARNINGS_AS_ERRORS: "NO"
-    MARKETING_VERSION: "0.5.20"
-    CURRENT_PROJECT_VERSION: "42"
+    SWIFT_OBJC_BRIDGING_HEADER: Sources/YiKouDai-Bridging-Header.h
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/Sources/RNNoise/include
+      - $(SRCROOT)/Sources/RNNoise/src
+    MARKETING_VERSION: "0.5.22"
+    CURRENT_PROJECT_VERSION: "44"
 
 targets:
   YiKouDai:

@@ -69,6 +69,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private var replayRestore: State?
     /// TTS 放完后先闭嘴 0.45 秒，别把喇叭余音当成下一句
     private var listenAfter = Date()
+    /// 手机本地断句：不靠后端 0.55 秒静音，车间噪音下也能切段
+    private let localVad = LocalVad()
 
     private override init() { super.init() }
 
@@ -106,6 +108,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         notice = ""
         state = .listening
         listenAfter = Date()
+        localVad.reset()
         onPlayingChange?(false)
         onTurnsChange?()
         onStateChange?()
@@ -182,6 +185,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         pendingLanguage = ""
         pendingProbability = 0
         listenAfter = Date()
+        localVad.reset()
         onStateChange?()
         onNotice?()
         openSession()
@@ -202,6 +206,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         player?.stop(); player = nil
         isPlaying = false
         replayRestore = nil
+        localVad.reset()
     }
 
     // MARK: - 连续识别
@@ -234,6 +239,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private func handleSegment(_ transcription: Transcription) {
         guard listening else { return }
         guard state == .listening || state == .recognizing else { return }
+        // 后端已经切出一段，本地 VAD 不要在下一拍再补一刀
+        localVad.noteFinal()
         let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let language = transcription.language.lowercased()
         guard !text.isEmpty, ["zh", "en", "ms"].contains(language) else { return }
@@ -294,6 +301,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         pendingText = ""
         pendingLanguage = ""
         pendingProbability = 0
+        localVad.reset()
         if state != .speaking && state != .translating {
             state = .listening
             onStateChange?()
@@ -400,6 +408,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.state = back
+            self.localVad.reset()
             self.onPlayingChange?(false)
             self.onStateChange?()
             self.resetIdle()
@@ -418,6 +427,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             let back = replayRestore ?? .listening
             replayRestore = nil
             state = back
+            localVad.reset()
             onPlayingChange?(false)
             onStateChange?()
             resetIdle()
@@ -439,6 +449,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.state = back
+            self.localVad.reset()
             self.onPlayingChange?(false)
             self.onStateChange?()
             self.resetIdle()
@@ -455,6 +466,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.state = back
+            self.localVad.reset()
             self.notice = "声音解码失败"
             self.onPlayingChange?(false)
             self.onNotice?()
@@ -469,6 +481,18 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         guard listening, Date() >= listenAfter else { return }
         guard state == .listening || state == .recognizing else { return }
         onLevel?(level)
+        if localVad.update(level) {
+            flushLocalSpeech()
+        }
+    }
+
+    /// 本地判到“说完了”：同一条 ASR 流 stop 一下，让后端立刻 final；final 后自动 start
+    private func flushLocalSpeech() {
+        guard listening, state == .listening || state == .recognizing else { return }
+        guard let session = session else { return }
+        localVad.markFlushed()
+        log("自动：本地静音，切段")
+        session.flushContinuous()
     }
 
     private func handlePacket(_ data: Data) {
@@ -511,5 +535,109 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         default: factor = 1.0
         }
         return Int(base * factor)
+    }
+}
+
+/// 手机本地断句：只判断“开始说话/说完了”，不做降噪。
+/// 先听 0.6 秒取噪声底，之后高于阈值 0.12 秒算开口；
+/// 低于结束阈值连续 1.0 秒算说完；连续说超过 12 秒也强制切段，
+/// 防止车间噪音把 VAD 一直撑住，重演后端 30 秒才切的问题。
+private final class LocalVad {
+    private var noiseFloor: Float = 0.01
+    private var calibrating = true
+    private var calibrationUntil: TimeInterval = 0
+    private var calibrationSamples: [Float] = []
+    private var speaking = false
+    private var aboveSince: TimeInterval?
+    private var speechStartedAt: TimeInterval = 0
+    private var lastSpeechAt: TimeInterval = 0
+    private var ignoreUntil: TimeInterval = 0
+
+    private let calibrationSeconds: TimeInterval = 0.6
+    private let startDelay: TimeInterval = 0.12
+    private let minSpeech: TimeInterval = 0.30
+    private let endSilence: TimeInterval = 1.0
+    private let maxSpeech: TimeInterval = 12.0
+
+    func reset(now: TimeInterval = Date().timeIntervalSince1970) {
+        noiseFloor = 0.01
+        calibrating = true
+        calibrationUntil = now + calibrationSeconds
+        calibrationSamples.removeAll(keepingCapacity: true)
+        speaking = false
+        aboveSince = nil
+        speechStartedAt = 0
+        lastSpeechAt = 0
+        ignoreUntil = 0
+    }
+
+    /// 后端已经切出一段：本地状态归零，别在同一句上补第二刀
+    func noteFinal(now: TimeInterval = Date().timeIntervalSince1970) {
+        finishCalibrationIfNeeded(now)
+        speaking = false
+        aboveSince = nil
+        lastSpeechAt = now
+        ignoreUntil = now + 0.2
+    }
+
+    /// 已经发过切段：先闭嘴一小会，等 start 回来
+    func markFlushed(now: TimeInterval = Date().timeIntervalSince1970) {
+        speaking = false
+        aboveSince = nil
+        ignoreUntil = now + 0.4
+    }
+
+    func update(_ level: Float, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        if calibrating {
+            calibrationSamples.append(max(0, level))
+            if now < calibrationUntil { return false }
+            finishCalibrationIfNeeded(now)
+        }
+        guard now >= ignoreUntil else { return false }
+
+        let startThreshold = max(0.03, noiseFloor * 2.2 + 0.005)
+        let endThreshold = max(0.02, noiseFloor * 1.5 + 0.004)
+
+        if !speaking {
+            if level >= startThreshold {
+                if aboveSince == nil { aboveSince = now }
+                if now - (aboveSince ?? now) >= startDelay {
+                    speaking = true
+                    speechStartedAt = aboveSince ?? now
+                    lastSpeechAt = now
+                }
+            } else {
+                aboveSince = nil
+                // 只在安静时慢慢跟环境，避免把一句话的尾音当成噪声底
+                noiseFloor = min(0.04, noiseFloor * 0.97 + max(level, 0.001) * 0.03)
+            }
+            return false
+        }
+
+        if level >= endThreshold { lastSpeechAt = now }
+        let speechAge = now - speechStartedAt
+        if speechAge >= minSpeech {
+            if now - lastSpeechAt >= endSilence || speechAge >= maxSpeech {
+                speaking = false
+                aboveSince = nil
+                ignoreUntil = now + 0.35
+                return true
+            }
+        }
+        return false
+    }
+
+    private func finishCalibrationIfNeeded(_ now: TimeInterval) {
+        guard calibrating else { return }
+        calibrating = false
+        guard !calibrationSamples.isEmpty else {
+            noiseFloor = 0.01
+            return
+        }
+        // 取 20% 分位，避免把偶尔一声咳嗽当成环境噪声
+        let sorted = calibrationSamples.sorted()
+        let idx = min(sorted.count - 1, max(0, sorted.count / 5))
+        noiseFloor = min(0.04, max(0.003, sorted[idx]))
+        calibrationSamples.removeAll(keepingCapacity: true)
     }
 }

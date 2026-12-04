@@ -45,6 +45,8 @@ final class AsrSession {
     private var pendingFinish = false
     // 自动模式用：一条流连续收多段 final，不每句 stop/重连
     private var continuous = false
+    // 本地 VAD 判到静音后，用同一条 WebSocket 走 stop→final→start
+    private var flushing = false
     private var onSegment: ((Transcription) -> Void)?
     private var onFailure: ((Error) -> Void)?
     private var onWarning: ((String) -> Void)?
@@ -72,6 +74,7 @@ final class AsrSession {
                          onFailure: @escaping (Error) -> Void,
                          onWarning: @escaping (String) -> Void) {
         continuous = true
+        flushing = false
         onResult = nil
         self.onSegment = onSegment
         self.onFailure = onFailure
@@ -104,6 +107,8 @@ final class AsrSession {
 
     func sendAudio(_ packet: Data) {
         onQueue { s in
+            // 正在切段：这几十毫秒的音频先丢掉，等 start 回来再收下一段
+            guard !s.flushing else { return }
             s.outgoing.append(packet)
             // 最多攒 12 秒，再多的丢掉最旧的，别让延迟越滚越大
             if s.outgoing.count > 600 { s.outgoing.removeFirst(s.outgoing.count - 600) }
@@ -125,6 +130,27 @@ final class AsrSession {
         }
     }
 
+    /// 本地 VAD 判到静音：把攒着的音频发完，发 stop；final 后同一条连接再 start
+    func flushContinuous() {
+        onQueue { s in
+            guard s.continuous, s.ready, !s.finished, !s.stopping, !s.flushing else { return }
+            s.flushing = true
+            s.drainTimer?.cancel()
+            while !s.outgoing.isEmpty { s.sendRaw(.data(s.outgoing.removeFirst())) }
+            s.sendRaw(.string(#"{"type":"stop"}"#))
+            // 后端没有录音时不会发 final；兜底自己恢复
+            s.arm(1.5, "切段") { $0.finishFlush() }
+        }
+    }
+
+    private func finishFlush() {
+        guard flushing, !finished else { return }
+        flushing = false
+        guardTimer?.cancel()
+        sendRaw(.string(#"{"type":"start"}"#))
+        startDrain()
+    }
+
     private func flushAndStop() {
         drainTimer?.cancel()
         while !outgoing.isEmpty { sendRaw(.data(outgoing.removeFirst())) }
@@ -144,6 +170,7 @@ final class AsrSession {
         queue.sync {
             guard !finished else { return }
             finished = true
+            flushing = false
             stopTimers()
             onResult = nil
             onSegment = nil
@@ -203,6 +230,7 @@ final class AsrSession {
                 if !text.isEmpty {
                     onSegment?(Transcription(text: text, language: language, probability: probability))
                 }
+                if flushing { finishFlush() }
                 return
             }
             if !text.isEmpty {
@@ -214,6 +242,9 @@ final class AsrSession {
             if continuous {
                 onWarning?(obj["message"] as? String ?? "识别服务警告")
             }
+        case "turn_end":
+            // 后端没有录音可切时只回 turn_end，也要把同一条流重新 start
+            if continuous && flushing { finishFlush() }
         case "error":
             let message = obj["message"] as? String ?? "识别出错"
             fail(BackendError.server(message))
@@ -285,6 +316,7 @@ final class AsrSession {
     private func fail(_ error: Error) {
         guard !finished else { return }
         finished = true
+        flushing = false
         stopTimers()
         close()
         if continuous {

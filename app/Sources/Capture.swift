@@ -19,6 +19,7 @@ final class Capture {
     private var frame: [Int16] = []
     private var onPacket: ((Data) -> Void)?
     private var onLevel: ((Float) -> Void)?
+    private var denoiser: RNNoiseDenoiser?
     private let frameSamples = 320   // 16000Hz × 0.02 秒
 
     private init() {}
@@ -40,6 +41,8 @@ final class Capture {
         if let picked = pickInput(from: inputOptions()) {
             try? session.setPreferredInput(picked)
         }
+        // RNNoise 只吃 48k；iPhone 自带的麦一般都能到 48k
+        try? session.setPreferredSampleRate(48_000)
         try? session.setActive(true, options: [])
         // 播放设备：auto 跟着耳机/蓝牙音箱走；speaker 强制手机扬声器
         if Settings.shared.model.outputMode == "speaker" {
@@ -130,6 +133,7 @@ final class Capture {
             pending.removeAll()
             frame.removeAll()
             pos = 0
+            denoiser = nil
         }
         stopEngine()
     }
@@ -201,6 +205,12 @@ final class Capture {
             pos = 0
             self.onPacket = onPacket
             self.onLevel = onLevel
+            if Settings.shared.model.denoiseMode == "rnnoise", abs(inRate - 48_000) < 1 {
+                if denoiser == nil { denoiser = RNNoiseDenoiser() }
+                denoiser?.reset()
+            } else {
+                denoiser = nil
+            }
         }
         active = true
     }
@@ -225,17 +235,20 @@ final class Capture {
         let ch = channel < Int(buffer.format.channelCount) ? channel : 0
         let ptr = channels[ch]
         var mono = [Float](repeating: 0, count: n)
-        var sum: Float = 0
         for i in 0..<n {
-            let v = ptr[i]
-            mono[i] = v
-            sum += v * v
+            mono[i] = ptr[i]
         }
-        let level = (sum / Float(n)).squareRoot()
         queue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.active else { return }
+            let processed = self.denoiser?.process(mono) ?? mono
+            guard !processed.isEmpty else { return }
+            var sum: Float = 0
+            for v in processed {
+                sum += v * v
+            }
+            let level = (sum / Float(processed.count)).squareRoot()
             self.onLevel?(level)
-            self.frame.append(contentsOf: self.resample(mono))
+            self.frame.append(contentsOf: self.resample(processed))
             while self.frame.count >= self.frameSamples {
                 let chunk = Array(self.frame[0..<self.frameSamples])
                 self.frame.removeFirst(self.frameSamples)
