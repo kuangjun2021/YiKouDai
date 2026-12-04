@@ -43,6 +43,11 @@ final class AsrSession {
     private var segments: [(text: String, language: String, probability: Double)] = []
     private var serverState = ""
     private var pendingFinish = false
+    // 自动模式用：一条流连续收多段 final，不每句 stop/重连
+    private var continuous = false
+    private var onSegment: ((Transcription) -> Void)?
+    private var onFailure: ((Error) -> Void)?
+    private var onWarning: ((String) -> Void)?
 
     /// queue 上的操作都走这里，避免几条线程同时改状态
     private func onQueue(_ block: @escaping (AsrSession) -> Void) {
@@ -53,20 +58,41 @@ final class AsrSession {
     }
 
     func start(done: @escaping (Result<Transcription, Error>) -> Void) {
+        continuous = false
+        onSegment = nil
+        onFailure = nil
+        onWarning = nil
+        onResult = done
+        connect()
+    }
+
+    /// 自动模式：连一次，之后每个 final 都通过 onSegment 交出来；
+    /// 不自动 complete，也不每句 stop；只在停止/暂停时 cancel。
+    func startContinuous(onSegment: @escaping (Transcription) -> Void,
+                         onFailure: @escaping (Error) -> Void,
+                         onWarning: @escaping (String) -> Void) {
+        continuous = true
+        onResult = nil
+        self.onSegment = onSegment
+        self.onFailure = onFailure
+        self.onWarning = onWarning
+        connect()
+    }
+
+    private func connect() {
         let settings = Settings.shared
         var base = settings.baseUrl
         if base.hasPrefix("https://") { base = "wss://" + String(base.dropFirst(8)) }
         else if base.hasPrefix("http://") { base = "ws://" + String(base.dropFirst(7)) }
         guard !settings.model.apiKey.isEmpty else {
-            done(.failure(BackendError.notConfigured))
+            fail(BackendError.notConfigured)
             return
         }
         guard let url = URL(string: base + "/v1/asr") else {
-            done(.failure(BackendError.badURL))
+            fail(BackendError.badURL)
             return
         }
         queue.sync {
-            onResult = done
             let t = URLSession.shared.webSocketTask(with: url)
             task = t
             t.resume()
@@ -120,6 +146,9 @@ final class AsrSession {
             finished = true
             stopTimers()
             onResult = nil
+            onSegment = nil
+            onFailure = nil
+            onWarning = nil
             sendRaw(.string(#"{"type":"cancel"}"#))
             close()
         }
@@ -170,11 +199,21 @@ final class AsrSession {
             let text = (display.isEmpty ? plain : display).trimmingCharacters(in: .whitespacesAndNewlines)
             let language = obj["language"] as? String ?? ""
             let probability = (obj["languageProbability"] as? NSNumber)?.doubleValue ?? 0
+            if continuous {
+                if !text.isEmpty {
+                    onSegment?(Transcription(text: text, language: language, probability: probability))
+                }
+                return
+            }
             if !text.isEmpty {
                 segments.append((text: text, language: language, probability: probability))
             }
             // 用户已经按结束了：这就是最后一段，交卷
             if stopping { complete() }
+        case "warning":
+            if continuous {
+                onWarning?(obj["message"] as? String ?? "识别服务警告")
+            }
         case "error":
             let message = obj["message"] as? String ?? "识别出错"
             fail(BackendError.server(message))
@@ -248,9 +287,19 @@ final class AsrSession {
         finished = true
         stopTimers()
         close()
-        let callback = onResult
-        onResult = nil
-        callback?(.failure(error))
+        if continuous {
+            continuous = false
+            let callback = onFailure
+            onFailure = nil
+            onSegment = nil
+            onWarning = nil
+            onResult = nil
+            callback?(error)
+        } else {
+            let callback = onResult
+            onResult = nil
+            callback?(.failure(error))
+        }
     }
 
     private func stopTimers() {

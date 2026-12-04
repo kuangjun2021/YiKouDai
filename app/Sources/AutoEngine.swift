@@ -1,8 +1,9 @@
 import Foundation
 import AVFoundation
 
-/// 自动模式：一直听，按识别到的语言走播报路线。
-/// 完全独立于手动 Engine，手动模式的回合、状态、翻译逻辑不受影响。
+/// 自动模式：一次运行只开一条连续 ASR 流。
+/// 后端静音会自动切段并继续 streaming，这里按 1.2 秒把 final 聚成一句再翻译。
+/// 完全独立于手动 Engine，手动模式仍然是一句一次会话。
 final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     static let shared = AutoEngine()
 
@@ -53,21 +54,18 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     var onLevel: ((Float) -> Void)?
 
     private var listening = false
-    private var inUtterance = false
     private var session: AsrSession?
     private var current: Turn?
-    private var preRoll: [Data] = []
-    private let preRollLimit = 25          // 0.5 秒预录，别把第一个字切掉
-    private let silenceGap: TimeInterval = 1.2
+    private var pendingText = ""
+    private var pendingLanguage = ""
+    private var pendingProbability: Double = 0
+    private let groupGap: TimeInterval = 1.2
     private let idlePause: TimeInterval = 120
-    private let resultTimeout: TimeInterval = 12
-    private var silenceWork: DispatchWorkItem?
+    private var groupWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
-    private var resultWork: DispatchWorkItem?
     private var speechGuard: DispatchWorkItem?
     private var reconnectWork: DispatchWorkItem?
     private var player: AVAudioPlayer?
-    /// 重播时记下播放前的状态；放完要回到待开始/暂停，而不是假装在监听
     private var replayRestore: State?
     /// TTS 放完后先闭嘴 0.45 秒，别把喇叭余音当成下一句
     private var listenAfter = Date()
@@ -102,13 +100,13 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         listening = true
         turns.removeAll()
         current = nil
-        preRoll.removeAll()
-        inUtterance = false
-        session?.cancel()
-        session = nil
+        pendingText = ""
+        pendingLanguage = ""
+        pendingProbability = 0
         notice = ""
         state = .listening
         listenAfter = Date()
+        onPlayingChange?(false)
         onTurnsChange?()
         onStateChange?()
         onNotice?()
@@ -132,7 +130,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             onStateChange?()
             return
         }
-        openSession()          // 先把识别连接预热，等真正说话时不用现连
+        openSession()
         resetIdle()
         log("自动模式开始，中文→\(Engine.langName(targetLang))")
     }
@@ -180,39 +178,46 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         }
         state = .listening
         notice = ""
-        preRoll.removeAll()
+        pendingText = ""
+        pendingLanguage = ""
+        pendingProbability = 0
         listenAfter = Date()
-        openSession()
         onStateChange?()
         onNotice?()
+        openSession()
         resetIdle()
         log("自动模式继续")
     }
 
     private func cleanup() {
-        silenceWork?.cancel(); silenceWork = nil
+        groupWork?.cancel(); groupWork = nil
         idleWork?.cancel(); idleWork = nil
-        resultWork?.cancel(); resultWork = nil
         speechGuard?.cancel(); speechGuard = nil
         reconnectWork?.cancel(); reconnectWork = nil
         session?.cancel(); session = nil
-        inUtterance = false
+        pendingText = ""
+        pendingLanguage = ""
+        pendingProbability = 0
         current = nil
-        preRoll.removeAll()
         player?.stop(); player = nil
         isPlaying = false
+        replayRestore = nil
     }
 
-    // MARK: - 预连接 / 重连
+    // MARK: - 连续识别
 
     private func openSession() {
         guard listening, session == nil else { return }
         let s = AsrSession()
         session = s
-        s.start { [weak self] result in
-            DispatchQueue.main.async { self?.handleResult(result) }
-        }
-        log("自动：预连接识别")
+        s.startContinuous(onSegment: { [weak self] transcription in
+            DispatchQueue.main.async { self?.handleSegment(transcription) }
+        }, onFailure: { [weak self] error in
+            DispatchQueue.main.async { self?.handleSessionFailure(error) }
+        }, onWarning: { [weak self] message in
+            DispatchQueue.main.async { self?.handleWarning(message) }
+        })
+        log("连续识别已连接")
     }
 
     private func scheduleReconnect() {
@@ -226,137 +231,84 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
-    // MARK: - 听
-
-    private func handleLevel(_ level: Float) {
-        guard listening, Date() >= listenAfter else { return }
-        if state == .listening || state == .recognizing {
-            onLevel?(level)
+    private func handleSegment(_ transcription: Transcription) {
+        guard listening else { return }
+        guard state == .listening || state == .recognizing else { return }
+        let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let language = transcription.language.lowercased()
+        guard !text.isEmpty, ["zh", "en", "ms"].contains(language) else { return }
+        idleWork?.cancel(); idleWork = nil
+        if !pendingText.isEmpty {
+            pendingText += language == "zh" ? "" : " "
         }
-        if inUtterance {
-            if level > Settings.shared.model.speechThreshold { scheduleSilence() }
-            return
-        }
-        guard state == .listening else { return }
-        if level > Settings.shared.model.speechThreshold {
-            idleWork?.cancel(); idleWork = nil
-            beginUtterance()
-            scheduleSilence()
-        }
-    }
-
-    private func handlePacket(_ data: Data) {
-        guard listening, Date() >= listenAfter else { return }
-        if inUtterance {
-            session?.sendAudio(data)
-        } else if state == .listening {
-            preRoll.append(data)
-            if preRoll.count > preRollLimit {
-                preRoll.removeFirst(preRoll.count - preRollLimit)
-            }
-        }
-    }
-
-    private func beginUtterance() {
-        guard !inUtterance, listening, state == .listening else { return }
-        if session == nil { openSession() }
-        guard let s = session else { return }
-        inUtterance = true
+        pendingText += text
+        pendingLanguage = language
+        pendingProbability = max(pendingProbability, transcription.probability)
         state = .recognizing
         notice = ""
         onStateChange?()
         onNotice?()
-        let buffered = preRoll
-        preRoll.removeAll()
-        for packet in buffered { s.sendAudio(packet) }
-        scheduleSilence()
-        log("自动：听到声音，开始识别")
+        scheduleGroup()
+        log("自动听到（\(Engine.langName(language))）：\(text)")
     }
 
-    private func scheduleSilence() {
-        silenceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.finishUtterance() }
-        silenceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + silenceGap, execute: work)
+    private func scheduleGroup() {
+        groupWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flushGroup() }
+        groupWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + groupGap, execute: work)
     }
 
-    private func finishUtterance() {
-        guard inUtterance, let s = session else { return }
-        inUtterance = false
-        silenceWork?.cancel(); silenceWork = nil
-        s.finish()
-        resultWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.listening, self.state == .recognizing else { return }
-            s.cancel()
-            self.session = nil
-            self.state = .listening
-            self.notice = "识别超时，先继续听"
-            self.onNotice?()
-            self.onStateChange?()
-            self.scheduleReconnect()
-            self.resetIdle()
-            self.log("自动：识别超时")
-        }
-        resultWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + resultTimeout, execute: work)
-    }
-
-    private func handleResult(_ result: Result<Transcription, Error>) {
-        resultWork?.cancel(); resultWork = nil
-
-        // 待机时预连接的会话失败：清掉，过两秒重连；不要影响下一次说话
-        if state != .recognizing {
-            session = nil
-            guard listening, state != .paused, state != .ready else { return }
-            notice = "识别连接断开，正在重连"
-            onNotice?()
+    private func flushGroup() {
+        guard listening else { return }
+        groupWork?.cancel(); groupWork = nil
+        let text = pendingText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let language = pendingLanguage
+        pendingText = ""
+        pendingLanguage = ""
+        pendingProbability = 0
+        guard !text.isEmpty, ["zh", "en", "ms"].contains(language) else {
+            state = .listening
             onStateChange?()
-            scheduleReconnect()
-            log("自动：预连接失败，重连")
+            resetIdle()
             return
         }
+        let who: Engine.Who = language == "zh" ? .me : .them
+        let target = who == .me ? targetLang : "zh"
+        let turn = Turn(who: who, source: language, target: target)
+        turn.text = text
+        current = turn
+        turns.append(turn)
+        if turns.count > 50 { turns.removeFirst(turns.count - 50) }
+        state = .translating
+        onTurnsChange?()
+        onStateChange?()
+        log("自动成句（\(Engine.langName(language))）：\(text)")
+        translate(turn)
+    }
 
-        silenceWork?.cancel(); silenceWork = nil
-        inUtterance = false
+    private func handleSessionFailure(_ error: Error) {
+        guard listening else { return }
         session = nil
-
-        switch result {
-        case .failure(let error):
+        groupWork?.cancel(); groupWork = nil
+        pendingText = ""
+        pendingLanguage = ""
+        pendingProbability = 0
+        if state != .speaking && state != .translating {
             state = .listening
-            notice = "识别失败：\(error.localizedDescription)"
-            onNotice?()
             onStateChange?()
-            scheduleReconnect()
-            resetIdle()
-            log("自动：识别失败 \(error.localizedDescription)")
-        case .success(let transcription):
-            let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let language = transcription.language.lowercased()
-            guard !text.isEmpty, ["zh", "en", "ms"].contains(language) else {
-                state = .listening
-                notice = "没听清或语言不确定，先跳过"
-                onNotice?()
-                onStateChange?()
-                scheduleReconnect()
-                resetIdle()
-                log("自动：没听清或语言不确定，跳过")
-                return
-            }
-            let who: Engine.Who = language == "zh" ? .me : .them
-            let target = who == .me ? targetLang : "zh"
-            let turn = Turn(who: who, source: language, target: target)
-            turn.text = text
-            current = turn
-            turns.append(turn)
-            if turns.count > 50 { turns.removeFirst(turns.count - 50) }
-            state = .translating
-            onTurnsChange?()
-            onStateChange?()
-            openSession()          // 翻译/朗读期间把下一句的连接也预热
-            log("自动听到（\(Engine.langName(language))）：\(text)")
-            translate(turn)
         }
+        notice = "识别服务断开，重连中"
+        onNotice?()
+        scheduleReconnect()
+        log("识别服务断开：\(error.localizedDescription)")
+    }
+
+    private func handleWarning(_ message: String) {
+        guard listening else { return }
+        notice = "识别服务：\(message)"
+        onNotice?()
+        log("识别服务警告：\(message)")
     }
 
     // MARK: - 翻译 / 朗读
@@ -427,9 +379,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             resetIdle()
             return
         }
-        preRoll.removeAll()
         idleWork?.cancel(); idleWork = nil
-        resultWork?.cancel(); resultWork = nil
         replayRestore = restore
         player.delegate = self
         player.prepareToPlay()
@@ -511,6 +461,20 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.onStateChange?()
             self.resetIdle()
         }
+    }
+
+    // MARK: - 音频
+
+    private func handleLevel(_ level: Float) {
+        guard listening, Date() >= listenAfter else { return }
+        guard state == .listening || state == .recognizing else { return }
+        onLevel?(level)
+    }
+
+    private func handlePacket(_ data: Data) {
+        guard listening, Date() >= listenAfter else { return }
+        guard state == .listening || state == .recognizing else { return }
+        session?.sendAudio(data)
     }
 
     // MARK: - 闲置
