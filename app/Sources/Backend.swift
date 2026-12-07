@@ -542,9 +542,43 @@ final class Backend {
         }
     }
 
+    /// 术语库全量读取（terms / context / settings，带 can_edit）
+    func knowledge(done: @escaping (Result<[String: Any], Error>) -> Void) {
+        send(authorizedRequest("/v1/knowledge", method: "GET", body: nil, timeout: 20)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    done(.failure(BackendError.server("术语库格式不对")))
+                    return
+                }
+                done(.success(obj))
+            }
+        }
+    }
+
+    /// 整类保存（terms / context），后端按分类清洗字段
+    func knowledgeSave(category: String, items: [[String: Any]],
+                       done: @escaping (Result<String, Error>) -> Void) {
+        let body: [String: Any] = ["category": category, "items": items]
+        send(authorizedRequest("/v1/knowledge/save", method: "POST", body: body, timeout: 30)) { result in
+            switch result {
+            case .failure(let error):
+                done(.failure(error))
+            case .success(let data):
+                if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   obj["ok"] as? Bool == true {
+                    done(.success("已保存"))
+                } else {
+                    done(.failure(BackendError.server("保存失败")))
+                }
+            }
+        }
+    }
+
     /// 关于页只读显示：后端版本 + 当前翻译模型
-    func serverInfo(done: @escaping (String) -> Void) {
-        send(authorizedRequest("/v1/version", method: "GET", body: nil, timeout: 10)) { [weak self] result in
+    func serverInfo(done: @escaping (String) -> Void) {        send(authorizedRequest("/v1/version", method: "GET", body: nil, timeout: 10)) { [weak self] result in
             var version = ""
             if case .success(let data) = result,
                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

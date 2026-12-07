@@ -423,7 +423,42 @@ final class AutoHistoryController: UIViewController {
             let block = UIStackView(arrangedSubviews: [tag, translation, original])
             block.axis = .vertical
             block.spacing = 4
-            stack.addArrangedSubview(block)
+            let term = makeSmallPill("术语")
+            term.setContentHuggingPriority(.required, for: .horizontal)
+            term.isHidden = turn.translation.isEmpty
+            term.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                self.presentAutoTerm(turn)
+            }, for: .touchUpInside)
+            let row = UIStackView(arrangedSubviews: [block, term])
+            row.axis = .horizontal
+            row.alignment = .top
+            row.spacing = 10
+            stack.addArrangedSubview(row)
         }
+    }
+
+    private func presentAutoTerm(_ turn: AutoEngine.Turn) {
+        let source = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return }
+        let alert = UIAlertController(title: "存为翻译术语",
+                                      message: "原文可改；译文留空就不存。保存后识别热词需后端同步重启才生效。",
+                                      preferredStyle: .alert)
+        alert.addTextField { $0.text = source; $0.placeholder = "原文（≤100字）" }
+        alert.addTextField { $0.text = turn.translation; $0.placeholder = "译文（留空不存）" }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { _ in
+            guard let fields = alert.textFields, fields.count >= 2 else { return }
+            let src = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let dst = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !src.isEmpty, !dst.isEmpty else { return }
+            let lang = ["zh", "en", "ms"].contains(turn.target) ? turn.target : ""
+            TermsStore.shared.depositContext(source: src, pairs: [(target: dst, lang: lang)]) { message in
+                DispatchQueue.main.async {
+                    Engine.shared.note(message)
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 }

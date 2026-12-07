@@ -825,7 +825,13 @@ final class HistoryController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
-        (cell as? HistoryCell)?.configure(rows[indexPath.row])
+        if let history = cell as? HistoryCell {
+            history.configure(rows[indexPath.row])
+            history.onSaveTerm = { [weak self] turn in
+                guard let self = self else { return }
+                presentSaveTerm(turn, host: self)
+            }
+        }
         return cell
     }
 
@@ -839,6 +845,9 @@ final class HistoryCell: UITableViewCell {
     private let tagLabel = makeLabel("", size: 12, color: .ykMuted)
     private let mainLabel = makeLabel("", size: 17, color: .ykFg)
     private let subLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let termButton = makeSmallPill("术语")
+    private var turn: Engine.Turn?
+    var onSaveTerm: ((Engine.Turn) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -846,16 +855,22 @@ final class HistoryCell: UITableViewCell {
         selectionStyle = .none
         mainLabel.numberOfLines = 0
         subLabel.numberOfLines = 0
+        termButton.setContentHuggingPriority(.required, for: .horizontal)
+        termButton.addTarget(self, action: #selector(termTapped), for: .touchUpInside)
         let stack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel])
         stack.axis = .vertical
         stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(stack)
+        let row = UIStackView(arrangedSubviews: [stack, termButton])
+        row.axis = .horizontal
+        row.alignment = .top
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
         ])
     }
 
@@ -863,13 +878,20 @@ final class HistoryCell: UITableViewCell {
         fatalError("not used")
     }
 
+    @objc private func termTapped() {
+        guard let turn = turn else { return }
+        onSaveTerm?(turn)
+    }
+
     func configure(_ turn: Engine.Turn) {
+        self.turn = turn
         let mine = turn.who == .me
         tagLabel.text = (mine ? "我 · " : "对方 · ") + Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
         if turn.text.isEmpty {
             mainLabel.text = "正在听…"
             mainLabel.textColor = .ykMuted
             subLabel.text = ""
+            termButton.isHidden = true
         } else if mine {
             mainLabel.text = turn.text
             mainLabel.textColor = .ykFg
@@ -877,10 +899,12 @@ final class HistoryCell: UITableViewCell {
             if let en = turn.translations["en"] { parts.append("英语  " + en) }
             if let ms = turn.translations["ms"] { parts.append("马来语  " + ms) }
             subLabel.text = parts.joined(separator: "\n")
+            termButton.isHidden = parts.isEmpty
         } else {
             mainLabel.text = turn.translations["zh"] ?? turn.text
             mainLabel.textColor = .ykFg
             subLabel.text = "原文  " + turn.text
+            termButton.isHidden = turn.translations["zh"] == nil
         }
     }
 }
@@ -970,6 +994,9 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeNavRow("自动模式", "安静环境用；设置中文播报成马来语还是英语") { [weak self] in
             self?.navigationController?.pushViewController(AutoSettingsController(), animated: true)
         })
+        stack.addArrangedSubview(makeNavRow("术语库", "术语纠错 + 翻译术语，手机直接加") { [weak self] in
+            self?.navigationController?.pushViewController(TermsController(), animated: true)
+        })
 
         stack.addArrangedSubview(header("声音"))
         stack.addArrangedSubview(makeNavRow("声音设备", "用哪个麦录入，从哪放声音、调外放音量") { [weak self] in
@@ -1010,6 +1037,194 @@ final class SettingsHomeController: UIViewController {
         let footer = makeLabel("译口袋 \(version)（\(build)）", size: 12, color: .ykMuted)
         footer.textAlignment = .center
         stack.addArrangedSubview(footer)
+    }
+}
+
+// MARK: - 术语库
+
+/// 从对话里存翻译术语：原文可改，译文留空就不存那条
+func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController) {
+    let source = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !source.isEmpty else { return }
+    let mine = turn.who == .me
+    let alert = UIAlertController(title: "存为翻译术语",
+                                  message: "原文可改；译文留空就不存那条。保存后识别热词需后端同步重启才生效。",
+                                  preferredStyle: .alert)
+    alert.addTextField { $0.text = source; $0.placeholder = "原文（≤100字）" }
+    if mine {
+        alert.addTextField { $0.text = turn.translations["en"] ?? ""; $0.placeholder = "英文译文（留空不存）" }
+        alert.addTextField { $0.text = turn.translations["ms"] ?? ""; $0.placeholder = "马来语译文（留空不存）" }
+    } else {
+        alert.addTextField { $0.text = turn.translations["zh"] ?? ""; $0.placeholder = "中文译文（留空不存）" }
+    }
+    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+    alert.addAction(UIAlertAction(title: "保存", style: .default) { _ in
+        guard let fields = alert.textFields, fields.count >= 2 else { return }
+        let src = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !src.isEmpty else { return }
+        var pairs: [(target: String, lang: String)] = []
+        if mine, fields.count >= 3 {
+            if let en = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines), !en.isEmpty { pairs.append((target: en, lang: "en")) }
+            if let ms = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines), !ms.isEmpty { pairs.append((target: ms, lang: "ms")) }
+        } else if !mine {
+            if let zh = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty { pairs.append((target: zh, lang: "zh")) }
+        }
+        guard !pairs.isEmpty else { return }
+        TermsStore.shared.depositContext(source: src, pairs: pairs) { message in
+            DispatchQueue.main.async {
+                Engine.shared.note(message)
+            }
+        }
+    })
+    host.present(alert, animated: true)
+}
+
+/// 术语库页：术语纠错（听错→正确）+ 翻译术语（原文→固定译法）
+final class TermsController: UIViewController {
+    private let modeControl = UISegmentedControl(items: ["术语纠错", "翻译术语"])
+    private let listStack = UIStackView()
+    private let statusLabel = makeLabel("读取中…", size: 13, color: .ykMuted)
+    private var terms: [[String: Any]] = []
+    private var context: [[String: Any]] = []
+    private var canEdit = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "术语库"
+        view.backgroundColor = .ykBg
+        modeControl.selectedSegmentIndex = 0
+        modeControl.addAction(UIAction { [weak self] _ in self?.rebuild() }, for: .valueChanged)
+        listStack.axis = .vertical
+        listStack.spacing = 8
+        let addButton = makeButton("添加一条", size: 17, weight: .medium, radius: 14, height: 48)
+        addButton.addTarget(self, action: #selector(addTapped), for: .touchUpInside)
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("术语纠错 = 听错写法 → 正确写法；翻译术语 = 原文 → 固定译法（可限目标语言）。保存后识别热词需后端同步重启才生效。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(modeControl)
+        stack.addArrangedSubview(statusLabel)
+        stack.addArrangedSubview(addButton)
+        stack.addArrangedSubview(listStack)
+        load()
+    }
+
+    private func load() {
+        statusLabel.text = "读取中…"
+        TermsStore.shared.load { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.statusLabel.text = "读取失败：\(error.localizedDescription)"
+                case .success(let obj):
+                    self.terms = obj["terms"] as? [[String: Any]] ?? []
+                    self.context = obj["context"] as? [[String: Any]] ?? []
+                    self.canEdit = obj["can_edit"] as? Bool ?? false
+                    self.statusLabel.text = self.canEdit
+                        ? "已读取 \(self.terms.count) 条纠错 / \(self.context.count) 条翻译术语"
+                        : "只读：这个 Key 没有术语库编辑权限"
+                    self.rebuild()
+                }
+            }
+        }
+    }
+
+    private func rebuild() {
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let isTerms = modeControl.selectedSegmentIndex == 0
+        let items = isTerms ? terms : context
+        if items.isEmpty {
+            listStack.addArrangedSubview(makeLabel("还没有条目。", size: 14, color: .ykMuted))
+            return
+        }
+        for (index, item) in items.enumerated() {
+            let title: String
+            if isTerms {
+                let wrong = item["wrong"] as? String ?? ""
+                let right = item["right"] as? String ?? ""
+                title = "\(wrong) → \(right)"
+            } else {
+                let source = item["source"] as? String ?? ""
+                let target = item["target"] as? String ?? ""
+                let lang = item["targetLang"] as? String ?? ""
+                title = "\(source) → \(target)" + (lang.isEmpty ? "" : "（\(lang)）")
+            }
+            let delete = makeSmallPill("删")
+            delete.setContentHuggingPriority(.required, for: .horizontal)
+            delete.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                guard self.canEdit else { return }
+                if isTerms {
+                    guard index < self.terms.count else { return }
+                    self.terms.remove(at: index)
+                } else {
+                    guard index < self.context.count else { return }
+                    self.context.remove(at: index)
+                }
+                self.saveItems()
+            }, for: .touchUpInside)
+            let row = UIStackView(arrangedSubviews: [makeLabel(title, size: 15, color: .ykFg), delete])
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = 8
+            listStack.addArrangedSubview(row)
+        }
+    }
+
+    @objc private func addTapped() {
+        guard canEdit else {
+            statusLabel.text = "只读：这个 Key 没有术语库编辑权限"
+            return
+        }
+        let isTerms = modeControl.selectedSegmentIndex == 0
+        let alert = UIAlertController(title: isTerms ? "加一条术语纠错" : "加一条翻译术语",
+                                      message: isTerms ? "例：压住 → 压铸" : "例：原文 进行测试 → 译文 Menjalankan ujian，目标语言 ms",
+                                      preferredStyle: .alert)
+        if isTerms {
+            alert.addTextField { $0.placeholder = "错误写法" }
+            alert.addTextField { $0.placeholder = "正确写法" }
+        } else {
+            alert.addTextField { $0.placeholder = "原文" }
+            alert.addTextField { $0.placeholder = "译文" }
+            alert.addTextField { $0.placeholder = "目标语言 zh/en/ms（留空不限）" }
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "添加", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            guard let fields = alert.textFields else { return }
+            if isTerms, fields.count >= 2 {
+                let wrong = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let right = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !wrong.isEmpty, !right.isEmpty else { return }
+                self.terms.append(["wrong": wrong, "right": right, "lang": "", "note": "", "enabled": true])
+            } else if !isTerms, fields.count >= 3 {
+                let source = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let target = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let lang = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                guard !source.isEmpty, !target.isEmpty else { return }
+                let targetLang = ["zh", "en", "ms"].contains(lang) ? lang : ""
+                self.context.append(["source": source, "target": target, "targetLang": targetLang, "note": "", "enabled": true])
+            }
+            self.saveItems()
+        })
+        present(alert, animated: true)
+    }
+
+    private func saveItems() {
+        let isTerms = modeControl.selectedSegmentIndex == 0
+        let category = isTerms ? "terms" : "context"
+        let items = isTerms ? terms : context
+        TermsStore.shared.save(category: category, items: items) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.statusLabel.text = "保存失败：\(error.localizedDescription)"
+                case .success:
+                    self.statusLabel.text = "已保存 \(items.count) 条；识别热词需后端同步重启后生效"
+                    self.rebuild()
+                }
+            }
+        }
     }
 }
 
