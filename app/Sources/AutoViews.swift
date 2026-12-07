@@ -423,7 +423,7 @@ final class AutoHistoryController: UIViewController {
             let block = UIStackView(arrangedSubviews: [tag, translation, original])
             block.axis = .vertical
             block.spacing = 4
-            let term = makeSmallPill("术语")
+            let term = makeTermPill("存术语", background: .ykAccent)
             term.setContentHuggingPriority(.required, for: .horizontal)
             term.isHidden = turn.translation.isEmpty
             term.addAction(UIAction { [weak self] _ in

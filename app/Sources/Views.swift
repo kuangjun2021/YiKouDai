@@ -87,6 +87,19 @@ func makeSmallPill(_ title: String) -> UIButton {
     return button
 }
 
+/// 对话记录里的存术语 / 标错译按钮：显眼一点，底色和文字都清楚
+func makeTermPill(_ title: String, background: UIColor) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(.ykBg, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+    button.backgroundColor = background
+    button.layer.cornerRadius = 9
+    button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+    button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+    return button
+}
+
 private func makeRow(_ title: String, _ control: UIView) -> UIView {
     let label = makeLabel(title, size: 16, color: .ykFg)
     let stack = UIStackView(arrangedSubviews: [label, control])
@@ -845,8 +858,8 @@ final class HistoryCell: UITableViewCell {
     private let tagLabel = makeLabel("", size: 12, color: .ykMuted)
     private let mainLabel = makeLabel("", size: 17, color: .ykFg)
     private let subLabel = makeLabel("", size: 13, color: .ykMuted)
-    private let termButton = makeSmallPill("术语")
-    private let wrongButton = makeSmallPill("错译")
+    private let termButton = makeTermPill("存术语", background: .ykAccent)
+    private let wrongButton = makeTermPill("标错译", background: .ykAmber)
     private var turn: Engine.Turn?
     var onSaveTerm: ((Engine.Turn, Bool) -> Void)?
 
