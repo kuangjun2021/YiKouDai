@@ -827,9 +827,9 @@ final class HistoryController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
         if let history = cell as? HistoryCell {
             history.configure(rows[indexPath.row])
-            history.onSaveTerm = { [weak self] turn in
+            history.onSaveTerm = { [weak self] turn, markingWrong in
                 guard let self = self else { return }
-                presentSaveTerm(turn, host: self)
+                presentSaveTerm(turn, host: self, markingWrong: markingWrong)
             }
         }
         return cell
@@ -846,8 +846,9 @@ final class HistoryCell: UITableViewCell {
     private let mainLabel = makeLabel("", size: 17, color: .ykFg)
     private let subLabel = makeLabel("", size: 13, color: .ykMuted)
     private let termButton = makeSmallPill("术语")
+    private let wrongButton = makeSmallPill("错译")
     private var turn: Engine.Turn?
-    var onSaveTerm: ((Engine.Turn) -> Void)?
+    var onSaveTerm: ((Engine.Turn, Bool) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -857,13 +858,15 @@ final class HistoryCell: UITableViewCell {
         subLabel.numberOfLines = 0
         termButton.setContentHuggingPriority(.required, for: .horizontal)
         termButton.addTarget(self, action: #selector(termTapped), for: .touchUpInside)
+        wrongButton.setContentHuggingPriority(.required, for: .horizontal)
+        wrongButton.addTarget(self, action: #selector(wrongTapped), for: .touchUpInside)
         let stack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel])
         stack.axis = .vertical
         stack.spacing = 4
-        let row = UIStackView(arrangedSubviews: [stack, termButton])
+        let row = UIStackView(arrangedSubviews: [stack, termButton, wrongButton])
         row.axis = .horizontal
         row.alignment = .top
-        row.spacing = 10
+        row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
         NSLayoutConstraint.activate([
@@ -880,7 +883,12 @@ final class HistoryCell: UITableViewCell {
 
     @objc private func termTapped() {
         guard let turn = turn else { return }
-        onSaveTerm?(turn)
+        onSaveTerm?(turn, false)
+    }
+
+    @objc private func wrongTapped() {
+        guard let turn = turn else { return }
+        onSaveTerm?(turn, true)
     }
 
     func configure(_ turn: Engine.Turn) {
@@ -892,6 +900,7 @@ final class HistoryCell: UITableViewCell {
             mainLabel.textColor = .ykMuted
             subLabel.text = ""
             termButton.isHidden = true
+            wrongButton.isHidden = true
         } else if mine {
             mainLabel.text = turn.text
             mainLabel.textColor = .ykFg
@@ -900,11 +909,13 @@ final class HistoryCell: UITableViewCell {
             if let ms = turn.translations["ms"] { parts.append("马来语  " + ms) }
             subLabel.text = parts.joined(separator: "\n")
             termButton.isHidden = parts.isEmpty
+            wrongButton.isHidden = parts.isEmpty
         } else {
             mainLabel.text = turn.translations["zh"] ?? turn.text
             mainLabel.textColor = .ykFg
             subLabel.text = "原文  " + turn.text
             termButton.isHidden = turn.translations["zh"] == nil
+            wrongButton.isHidden = turn.translations["zh"] == nil
         }
     }
 }
@@ -1043,11 +1054,11 @@ final class SettingsHomeController: UIViewController {
 // MARK: - 术语库
 
 /// 从对话里存翻译术语：原文可改，译文留空就不存那条
-func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController) {
+func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController, markingWrong: Bool = false) {
     let source = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !source.isEmpty else { return }
     let mine = turn.who == .me
-    let alert = UIAlertController(title: "存为翻译术语",
+    let alert = UIAlertController(title: markingWrong ? "修正这条错译并存入术语库" : "存为翻译术语",
                                   message: "原文可改；译文留空就不存那条。保存后识别热词需后端同步重启才生效。",
                                   preferredStyle: .alert)
     alert.addTextField { $0.text = source; $0.placeholder = "原文（≤100字）" }
@@ -1177,7 +1188,8 @@ final class TermsController: UIViewController {
                 })
             }
             if !hotwordsEffective.isEmpty {
-                listStack.addArrangedSubview(makeLabel("当前生效热词共 \(hotwordsEffective.count) 条（默认词库 + 术语库 + 自己加的）。", size: 12, color: .ykMuted))
+                listStack.addArrangedSubview(makeLabel("已生效热词（默认词库 + 术语库 + 自己加的，共 \(hotwordsEffective.count) 条，只能在这里看）：", size: 12, color: .ykMuted))
+                listStack.addArrangedSubview(makeLabel(hotwordsEffective.joined(separator: "  "), size: 12, color: .ykMuted))
             }
         }
     }
@@ -1235,7 +1247,9 @@ final class TermsController: UIViewController {
                 guard !raw.isEmpty else { return }
                 let fresh = raw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
                     .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty && $0.count <= 40 && !self.hotwords.contains($0) }
+                    .filter { !$0.isEmpty && $0.count <= 40
+                              && !self.hotwords.contains($0)
+                              && !self.hotwordsEffective.contains($0) }
                 self.hotwords.append(contentsOf: fresh)
             }
             self.saveItems()

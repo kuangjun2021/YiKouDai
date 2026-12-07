@@ -32,7 +32,7 @@ jobs:
       - name: Package deb
         run: |
           chmod +x scripts/package.sh
-          scripts/package.sh "0.5.26"
+          scripts/package.sh "0.5.27"
 
       - uses: actions/upload-artifact@v4
         with:
