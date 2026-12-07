@@ -7,6 +7,7 @@ enum BackendError: LocalizedError {
     case timeout(String)
     case server(String)
     case empty
+    case noSpeech
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +19,7 @@ enum BackendError: LocalizedError {
         case .timeout(let what): return "\(what)超时"
         case .server(let message): return "服务器说：\(message)"
         case .empty: return "服务器没返回内容"
+        case .noSpeech: return "没听到声音，请重录"
         }
     }
 }
@@ -243,8 +245,17 @@ final class AsrSession {
                 onWarning?(obj["message"] as? String ?? "识别服务警告")
             }
         case "turn_end":
-            // 后端没有录音可切时只回 turn_end，也要把同一条流重新 start
-            if continuous && flushing { finishFlush() }
+            if continuous {
+                // 后端没有录音可切时只回 turn_end，也要把同一条流重新 start
+                if flushing { finishFlush() }
+            } else if stopping {
+                // 手动模式：后端明确说这轮没内容，别等 20 秒超时
+                if segments.isEmpty {
+                    fail(BackendError.noSpeech)
+                } else {
+                    complete()
+                }
+            }
         case "error":
             let message = obj["message"] as? String ?? "识别出错"
             fail(BackendError.server(message))
@@ -527,6 +538,32 @@ final class Backend {
                     return
                 }
                 done(.success(voices))
+            }
+        }
+    }
+
+    /// 关于页只读显示：后端版本 + 当前翻译模型
+    func serverInfo(done: @escaping (String) -> Void) {
+        send(authorizedRequest("/v1/version", method: "GET", body: nil, timeout: 10)) { [weak self] result in
+            var version = ""
+            if case .success(let data) = result,
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let value = obj["version"] as? String {
+                version = value
+            }
+            guard let self = self else { return }
+            self.send(self.authorizedRequest("/v1/translate/models", method: "GET", body: nil, timeout: 15)) { result in
+                var model = ""
+                if case .success(let data) = result,
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   let current = obj["current"] as? String,
+                   let items = obj["items"] as? [[String: Any]] {
+                    model = items.first(where: { ($0["key"] as? String) == current })?["label"] as? String ?? current
+                }
+                var parts: [String] = []
+                if !version.isEmpty { parts.append("后端 \(version)") }
+                if !model.isEmpty { parts.append("翻译模型 \(model)") }
+                done(parts.isEmpty ? "后端信息暂不可用" : parts.joined(separator: " · "))
             }
         }
     }

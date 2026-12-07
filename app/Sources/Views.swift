@@ -1016,6 +1016,8 @@ final class SettingsHomeController: UIViewController {
 // MARK: - 关于
 
 final class AboutController: UIViewController {
+    private let backendInfoLabel = makeLabel("后端：LiveTranslatePro\n语音识别 / 翻译 / 朗读由公司后端提供。", size: 13, color: .ykMuted)
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "关于译口袋"
@@ -1035,8 +1037,7 @@ final class AboutController: UIViewController {
         let intro = makeLabel("面向中文、英语、马来语的现场对话翻译工具。按键控制、一次一人，支持手动模式和安静环境下的自动模式。", size: 14, color: .ykFg)
         let manual = makeLabel("· 手动模式：按“我说 / 对方说”，一次只翻一个人；两栏各自滚动，可翻转给对方看。", size: 13, color: .ykMuted)
         let auto = makeLabel("· 自动模式：一直听，中文按设置的路线播报马来语或英语；英文、马来文播报中文；放音时停麦。", size: 13, color: .ykMuted)
-        let backend = makeLabel("后端：LiveTranslatePro\n语音识别 / 翻译 / 朗读由公司后端提供。", size: 13, color: .ykMuted)
-        let content = UIStackView(arrangedSubviews: [name, english, versionLabel, intro, manual, auto, backend])
+        let content = UIStackView(arrangedSubviews: [name, english, versionLabel, intro, manual, auto, backendInfoLabel])
         content.axis = .vertical
         content.spacing = 10
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -1052,6 +1053,13 @@ final class AboutController: UIViewController {
         let copyright = makeLabel("© 2026 译口袋（YiKouDai）。保留所有权利。\n本工具仅用于本人授权的现场翻译。", size: 12, color: .ykMuted)
         copyright.textAlignment = .center
         stack.addArrangedSubview(copyright)
+
+        // 只读显示远端版本和当前翻译模型
+        Backend.shared.serverInfo { [weak self] text in
+            DispatchQueue.main.async {
+                self?.backendInfoLabel.text = text + "\n语音识别 / 翻译 / 朗读由公司后端提供。"
+            }
+        }
     }
 }
 
@@ -1741,6 +1749,7 @@ final class SpeechController: UIViewController {
         stack.addArrangedSubview(makeRow("语速", rateControl))
         stack.addArrangedSubview(makeRow("我说完自动接着听对方", autoFollowSwitch))
         stack.addArrangedSubview(makeRow("翻译时套用术语库", termsSwitch))
+        stack.addArrangedSubview(makeLabel("只影响翻译和朗读时的术语纠错；识别热词由后端统一管理。", size: 13, color: .ykMuted))
 
         stack.addArrangedSubview(makeLabel("音色", size: 13, color: .ykMuted))
         voiceStack.axis = .vertical
