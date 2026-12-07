@@ -11,7 +11,7 @@ final class TermsStore {
         Backend.shared.knowledge(done: done)
     }
 
-    func save(category: String, items: [[String: Any]],
+    func save(category: String, items: Any,
               done: @escaping (Result<String, Error>) -> Void) {
         Backend.shared.knowledgeSave(category: category, items: items, done: done)
     }

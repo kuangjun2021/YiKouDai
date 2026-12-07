@@ -558,8 +558,8 @@ final class Backend {
         }
     }
 
-    /// 整类保存（terms / context），后端按分类清洗字段
-    func knowledgeSave(category: String, items: [[String: Any]],
+    /// 整类保存（terms / context / hotwords），后端按分类清洗字段
+    func knowledgeSave(category: String, items: Any,
                        done: @escaping (Result<String, Error>) -> Void) {
         let body: [String: Any] = ["category": category, "items": items]
         send(authorizedRequest("/v1/knowledge/save", method: "POST", body: body, timeout: 30)) { result in
