@@ -838,7 +838,7 @@ final class HistoryController: UITableViewController {
 
     /// 系统分区标题，不自己摆 frame，避免文字被裁掉
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        "右侧：存 = 存为术语；纠 = 修正这条错译后存为术语"
+        "存 = 存术语，纠 = 改错译"
     }
 
     private var rows: [Engine.Turn] {
@@ -889,8 +889,10 @@ final class HistoryCell: UITableViewCell {
         subLabel.numberOfLines = 0
         termButton.setContentHuggingPriority(.required, for: .horizontal)
         termButton.addTarget(self, action: #selector(termTapped), for: .touchUpInside)
+        termButton.accessibilityLabel = "存为术语"
         wrongButton.setContentHuggingPriority(.required, for: .horizontal)
         wrongButton.addTarget(self, action: #selector(wrongTapped), for: .touchUpInside)
+        wrongButton.accessibilityLabel = "修正这条错译"
         let stack = UIStackView(arrangedSubviews: [tagLabel, mainLabel, subLabel])
         stack.axis = .vertical
         stack.spacing = 4
@@ -925,6 +927,11 @@ final class HistoryCell: UITableViewCell {
     func configure(_ turn: Engine.Turn) {
         self.turn = turn
         let mine = turn.who == .me
+        let hasText = !turn.text.isEmpty
+        termButton.isEnabled = hasText
+        wrongButton.isEnabled = hasText
+        termButton.alpha = hasText ? 1 : 0.35
+        wrongButton.alpha = hasText ? 1 : 0.35
         tagLabel.text = (mine ? "我 · " : "对方 · ") + Engine.langName(turn.source.isEmpty ? "zh" : turn.source)
         if turn.text.isEmpty {
             mainLabel.text = "正在听…"
@@ -1078,6 +1085,15 @@ final class SettingsHomeController: UIViewController {
 
 // MARK: - 术语库
 
+/// 存术语结果用弹窗明确告诉用户，不再只写日志
+func showTermResult(_ message: String, host: UIViewController, title: String = "存术语") {
+    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "好", style: .default))
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        host.present(alert, animated: true)
+    }
+}
+
 /// 从对话里存翻译术语：原文可改，译文留空就不存那条
 func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController, markingWrong: Bool = false) {
     let source = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1097,7 +1113,10 @@ func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController, markingWrong: 
     alert.addAction(UIAlertAction(title: "保存", style: .default) { _ in
         guard let fields = alert.textFields, fields.count >= 2 else { return }
         let src = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !src.isEmpty else { return }
+        guard !src.isEmpty else {
+            showTermResult("原文为空，请先填写再保存。", host: host, title: "没有原文")
+            return
+        }
         var pairs: [(target: String, lang: String)] = []
         if mine, fields.count >= 3 {
             if let en = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines), !en.isEmpty { pairs.append((target: en, lang: "en")) }
@@ -1105,10 +1124,13 @@ func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController, markingWrong: 
         } else if !mine {
             if let zh = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines), !zh.isEmpty { pairs.append((target: zh, lang: "zh")) }
         }
-        guard !pairs.isEmpty else { return }
+        guard !pairs.isEmpty else {
+            showTermResult("译文为空，请至少填写一条译文再保存。", host: host, title: "没有译文")
+            return
+        }
         TermsStore.shared.depositContext(source: src, pairs: pairs) { message in
             DispatchQueue.main.async {
-                Engine.shared.note(message)
+                showTermResult(message, host: host)
             }
         }
     })
@@ -1125,6 +1147,11 @@ final class TermsController: UIViewController {
     private var hotwords: [String] = []
     private var hotwordsEffective: [String] = []
     private var canEdit = false
+    private var reloadWork: DispatchWorkItem?
+
+    deinit {
+        reloadWork?.cancel()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1258,13 +1285,19 @@ final class TermsController: UIViewController {
             if mode == 0, fields.count >= 2 {
                 let wrong = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let right = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !wrong.isEmpty, !right.isEmpty else { return }
+                guard !wrong.isEmpty, !right.isEmpty else {
+                    self.statusLabel.text = "错误写法和正确写法都要填"
+                    return
+                }
                 self.terms.append(["wrong": wrong, "right": right, "lang": "", "note": "", "enabled": true])
             } else if mode == 1, fields.count >= 3 {
                 let source = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let target = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let lang = fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-                guard !source.isEmpty, !target.isEmpty else { return }
+                guard !source.isEmpty, !target.isEmpty else {
+                    self.statusLabel.text = "原文和译文都要填"
+                    return
+                }
                 let targetLang = ["zh", "en", "ms"].contains(lang) ? lang : ""
                 self.context.append(["source": source, "target": target, "targetLang": targetLang, "note": "", "enabled": true])
             } else if mode == 2, fields.count >= 1 {
@@ -1275,6 +1308,10 @@ final class TermsController: UIViewController {
                     .filter { !$0.isEmpty && $0.count <= 40
                               && !self.hotwords.contains($0)
                               && !self.hotwordsEffective.contains($0) }
+                guard !fresh.isEmpty else {
+                    self.statusLabel.text = "这些词已经在生效列表里，未改动"
+                    return
+                }
                 self.hotwords.append(contentsOf: fresh)
             }
             self.saveItems()
@@ -1301,10 +1338,15 @@ final class TermsController: UIViewController {
                 case .failure(let error):
                     self.statusLabel.text = "保存失败：\(error.localizedDescription)"
                 case .success:
-                    self.statusLabel.text = mode == 2
-                        ? "已保存 \(count) 条热词；识别引擎正在重启，约 10–30 秒生效"
-                        : "已保存 \(count) 条；识别热词需后端同步重启后生效"
-                    self.load()
+                    if mode == 2 {
+                        self.statusLabel.text = "已保存 \(count) 条热词；识别引擎正在重启，约 10–30 秒生效"
+                        self.reloadWork?.cancel()
+                        let work = DispatchWorkItem { [weak self] in self?.load() }
+                        self.reloadWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
+                    } else {
+                        self.statusLabel.text = "已保存 \(count) 条；识别热词需后端同步重启后生效"
+                    }
                 }
             }
         }

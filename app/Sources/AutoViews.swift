@@ -424,10 +424,16 @@ final class AutoHistoryController: UIViewController {
             block.axis = .vertical
             block.spacing = 4
             let save = makeMiniTermPill("存", background: .ykAccent)
+            save.accessibilityLabel = "存为术语"
+            save.isEnabled = !turn.text.isEmpty
+            save.alpha = turn.text.isEmpty ? 0.35 : 1
             save.addAction(UIAction { [weak self] _ in
                 self?.presentAutoTerm(turn, markingWrong: false)
             }, for: .touchUpInside)
             let fix = makeMiniTermPill("纠", background: .ykAmber)
+            fix.accessibilityLabel = "修正这条错译"
+            fix.isEnabled = !turn.text.isEmpty
+            fix.alpha = turn.text.isEmpty ? 0.35 : 1
             fix.addAction(UIAction { [weak self] _ in
                 self?.presentAutoTerm(turn, markingWrong: true)
             }, for: .touchUpInside)
@@ -452,11 +458,18 @@ final class AutoHistoryController: UIViewController {
             guard let fields = alert.textFields, fields.count >= 2 else { return }
             let src = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let dst = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !src.isEmpty, !dst.isEmpty else { return }
+            guard !src.isEmpty else {
+                showTermResult("原文为空，请先填写再保存。", host: self, title: "没有原文")
+                return
+            }
+            guard !dst.isEmpty else {
+                showTermResult("译文为空，请先填写再保存。", host: self, title: "没有译文")
+                return
+            }
             let lang = ["zh", "en", "ms"].contains(turn.target) ? turn.target : ""
             TermsStore.shared.depositContext(source: src, pairs: [(target: dst, lang: lang)]) { message in
                 DispatchQueue.main.async {
-                    Engine.shared.note(message)
+                    showTermResult(message, host: self)
                 }
             }
         })

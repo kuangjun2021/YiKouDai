@@ -43,6 +43,10 @@ final class TermsStore {
                         added += 1
                     }
                 }
+                guard added > 0 else {
+                    done("这条已经存在，无需重复")
+                    return
+                }
                 self.save(category: "context", items: items) { result in
                     switch result {
                     case .failure(let error):
