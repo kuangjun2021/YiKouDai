@@ -423,25 +423,26 @@ final class AutoHistoryController: UIViewController {
             let block = UIStackView(arrangedSubviews: [tag, translation, original])
             block.axis = .vertical
             block.spacing = 4
-            let term = makeTermPill("存术语", background: .ykAccent)
-            term.setContentHuggingPriority(.required, for: .horizontal)
-            term.isHidden = turn.translation.isEmpty
-            term.addAction(UIAction { [weak self] _ in
-                guard let self = self else { return }
-                self.presentAutoTerm(turn)
+            let save = makeMiniTermPill("存", background: .ykAccent)
+            save.addAction(UIAction { [weak self] _ in
+                self?.presentAutoTerm(turn, markingWrong: false)
             }, for: .touchUpInside)
-            let row = UIStackView(arrangedSubviews: [block, term])
+            let fix = makeMiniTermPill("纠", background: .ykAmber)
+            fix.addAction(UIAction { [weak self] _ in
+                self?.presentAutoTerm(turn, markingWrong: true)
+            }, for: .touchUpInside)
+            let row = UIStackView(arrangedSubviews: [block, save, fix])
             row.axis = .horizontal
             row.alignment = .top
-            row.spacing = 10
+            row.spacing = 8
             stack.addArrangedSubview(row)
         }
     }
 
-    private func presentAutoTerm(_ turn: AutoEngine.Turn) {
+    private func presentAutoTerm(_ turn: AutoEngine.Turn, markingWrong: Bool) {
         let source = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { return }
-        let alert = UIAlertController(title: "存为翻译术语",
+        let alert = UIAlertController(title: markingWrong ? "修正这条错译并存入术语库" : "存为翻译术语",
                                       message: "原文可改；译文留空就不存。保存后识别热词需后端同步重启才生效。",
                                       preferredStyle: .alert)
         alert.addTextField { $0.text = source; $0.placeholder = "原文（≤100字）" }

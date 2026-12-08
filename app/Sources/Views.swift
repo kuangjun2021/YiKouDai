@@ -87,6 +87,19 @@ func makeSmallPill(_ title: String) -> UIButton {
     return button
 }
 
+/// 对话记录里的单字按钮：固定尺寸，整齐，不随文字长短变
+func makeMiniTermPill(_ title: String, background: UIColor) -> UIButton {
+    let button = UIButton(type: .system)
+    button.setTitle(title, for: .normal)
+    button.setTitleColor(.ykBg, for: .normal)
+    button.titleLabel?.font = .systemFont(ofSize: 14, weight: .bold)
+    button.backgroundColor = background
+    button.layer.cornerRadius = 8
+    button.widthAnchor.constraint(equalToConstant: 30).isActive = true
+    button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    return button
+}
+
 /// 对话记录里的存术语 / 标错译按钮：显眼一点，底色和文字都清楚
 func makeTermPill(_ title: String, background: UIColor) -> UIButton {
     let button = UIButton(type: .system)
@@ -821,6 +834,11 @@ final class HistoryController: UITableViewController {
         tableView.estimatedRowHeight = 76
         tableView.register(HistoryCell.self, forCellReuseIdentifier: "cell")
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "清空", style: .plain, target: self, action: #selector(clearAll))
+        let hint = makeLabel("右侧：存 = 存为术语；纠 = 修正这条错译后存为术语。没译文也能点，弹窗里手填。", size: 12, color: .ykMuted)
+        hint.frame = CGRect(x: 20, y: 8, width: view.bounds.width - 40, height: 36)
+        let holder = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 52))
+        holder.addSubview(hint)
+        tableView.tableHeaderView = holder
     }
 
     private var rows: [Engine.Turn] {
@@ -858,8 +876,8 @@ final class HistoryCell: UITableViewCell {
     private let tagLabel = makeLabel("", size: 12, color: .ykMuted)
     private let mainLabel = makeLabel("", size: 17, color: .ykFg)
     private let subLabel = makeLabel("", size: 13, color: .ykMuted)
-    private let termButton = makeTermPill("存术语", background: .ykAccent)
-    private let wrongButton = makeTermPill("标错译", background: .ykAmber)
+    private let termButton = makeMiniTermPill("存", background: .ykAccent)
+    private let wrongButton = makeMiniTermPill("纠", background: .ykAmber)
     private var turn: Engine.Turn?
     var onSaveTerm: ((Engine.Turn, Bool) -> Void)?
 
@@ -912,8 +930,6 @@ final class HistoryCell: UITableViewCell {
             mainLabel.text = "正在听…"
             mainLabel.textColor = .ykMuted
             subLabel.text = ""
-            termButton.isHidden = true
-            wrongButton.isHidden = true
         } else if mine {
             mainLabel.text = turn.text
             mainLabel.textColor = .ykFg
@@ -921,14 +937,10 @@ final class HistoryCell: UITableViewCell {
             if let en = turn.translations["en"] { parts.append("英语  " + en) }
             if let ms = turn.translations["ms"] { parts.append("马来语  " + ms) }
             subLabel.text = parts.joined(separator: "\n")
-            termButton.isHidden = parts.isEmpty
-            wrongButton.isHidden = parts.isEmpty
         } else {
             mainLabel.text = turn.translations["zh"] ?? turn.text
             mainLabel.textColor = .ykFg
             subLabel.text = "原文  " + turn.text
-            termButton.isHidden = turn.translations["zh"] == nil
-            wrongButton.isHidden = turn.translations["zh"] == nil
         }
     }
 }
