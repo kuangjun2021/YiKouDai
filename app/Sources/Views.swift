@@ -834,11 +834,11 @@ final class HistoryController: UITableViewController {
         tableView.estimatedRowHeight = 76
         tableView.register(HistoryCell.self, forCellReuseIdentifier: "cell")
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "清空", style: .plain, target: self, action: #selector(clearAll))
-        let hint = makeLabel("右侧：存 = 存为术语；纠 = 修正这条错译后存为术语。没译文也能点，弹窗里手填。", size: 12, color: .ykMuted)
-        hint.frame = CGRect(x: 20, y: 8, width: view.bounds.width - 40, height: 36)
-        let holder = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 52))
-        holder.addSubview(hint)
-        tableView.tableHeaderView = holder
+    }
+
+    /// 系统分区标题，不自己摆 frame，避免文字被裁掉
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        "右侧：存 = 存为术语；纠 = 修正这条错译后存为术语"
     }
 
     private var rows: [Engine.Turn] {
