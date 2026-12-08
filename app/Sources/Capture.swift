@@ -205,12 +205,8 @@ final class Capture {
             pos = 0
             self.onPacket = onPacket
             self.onLevel = onLevel
-            if Settings.shared.model.denoiseMode == "rnnoise", abs(inRate - 48_000) < 1 {
-                if denoiser == nil { denoiser = RNNoiseDenoiser() }
-                denoiser?.reset()
-            } else {
-                denoiser = nil
-            }
+            refreshDenoiserLocked()
+            denoiser?.reset()
         }
         active = true
         let rate = Int(inRate)
@@ -219,15 +215,30 @@ final class Capture {
             denoiseText = "降噪关"
         } else if denoiser != nil {
             denoiseText = "RNNoise 生效"
+        } else if abs(inRate - 48_000) >= 1 {
+            denoiseText = "RNNoise 未生效（输入 \(rate) Hz，需要 48k）"
         } else {
-            denoiseText = "RNNoise 未生效（输入不是 48k）"
+            denoiseText = "RNNoise 初始化失败"
         }
         Engine.shared.note("麦克风采样率 \(rate) Hz；\(denoiseText)")
     }
 
-    /// 给设置页显示：当前输入采样率和 RNNoise 是否真的接上了
-    func inputStatus() -> (rate: Double, denoise: Bool) {
-        queue.sync { (inRate, denoiser != nil) }
+    /// 设置页一改开关就重建，不用等下一句
+    func applyDenoiseSetting() {
+        queue.sync { refreshDenoiserLocked() }
+    }
+
+    private func refreshDenoiserLocked() {
+        if Settings.shared.model.denoiseMode == "rnnoise", abs(inRate - 48_000) < 1 {
+            if denoiser == nil { denoiser = RNNoiseDenoiser() }
+        } else {
+            denoiser = nil
+        }
+    }
+
+    /// 给设置页显示：当前输入采样率、RNNoise 是否真的接上了、引擎是否在跑
+    func inputStatus() -> (rate: Double, denoise: Bool, running: Bool) {
+        queue.sync { (inRate, denoiser != nil, running) }
     }
 
     /// 这一句结束：只停收音频，引擎保持点着（后台按键还要用）

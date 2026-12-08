@@ -1696,6 +1696,7 @@ final class MicController: UIViewController {
             guard let self = self else { return }
             Settings.shared.model.denoiseMode = self.denoiseSwitch.isOn ? "rnnoise" : "off"
             Settings.shared.save()
+            Capture.shared.applyDenoiseSetting()
             Engine.shared.note(self.denoiseSwitch.isOn ? "实时降噪：RNNoise 开" : "实时降噪：关")
             self.updateInputStatus()
         }, for: .valueChanged)
@@ -1841,10 +1842,14 @@ final class MicController: UIViewController {
         let denoise: String
         if mode != "rnnoise" {
             denoise = "降噪关"
+        } else if status.rate > 0 && abs(status.rate - 48_000) >= 1 {
+            denoise = "RNNoise 未生效（输入 \(Int(status.rate)) Hz，需要 48k）"
         } else if status.denoise {
             denoise = "RNNoise 生效"
+        } else if !status.running {
+            denoise = "RNNoise 待开始录音后生效"
         } else {
-            denoise = "RNNoise 未生效（输入不是 48k）"
+            denoise = "RNNoise 初始化失败（看日志）"
         }
         rateLabel.text = String(format: "当前录入 %.0f Hz；%@", status.rate, denoise)
         rateLabel.textColor = (mode == "rnnoise" && !status.denoise) ? .ykAmber : .ykMuted
