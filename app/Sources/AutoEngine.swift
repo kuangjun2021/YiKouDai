@@ -59,13 +59,23 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private var pendingText = ""
     private var pendingLanguage = ""
     private var pendingProbability: Double = 0
-    private let groupGap: TimeInterval = 1.2
+    private let groupGap: TimeInterval = 0.5
     private let idlePause: TimeInterval = 120
+    /// ASR 长连接保新：服务器约 1 分钟就踢长连接，20 秒没语音就主动换一条新流，别让说话撞上被踢
+    private let streamMaxIdle: TimeInterval = 20
     private var groupWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
     private var speechGuard: DispatchWorkItem?
     private var reconnectWork: DispatchWorkItem?
     private var reconnectAttempts = 0
+    /// 本句第一个字听到的时刻，用来在日志里打点各阶段耗时
+    private var turnStartedAt: Double = 0
+    /// 上一句音频放完的时刻；放完也算“有人声活动”，别把聊天间隙当成流闲置
+    private var lastVoiceActivity: Double = 0
+    /// 当前这条 ASR 流建立的时刻，配合闲置判定
+    private var streamStartedAt: Double = 0
+    /// ASR 流定期保新的计时
+    private var streamRotateWork: DispatchWorkItem?
     private var player: AVAudioPlayer?
     private var replayRestore: State?
     /// TTS 放完后先闭嘴 0.45 秒，别把喇叭余音当成下一句
@@ -253,6 +263,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         speechGuard?.cancel(); speechGuard = nil
         reconnectWork?.cancel(); reconnectWork = nil
         reconnectAttempts = 0
+        turnStartedAt = 0
+        streamRotateWork?.cancel(); streamRotateWork = nil
         session?.cancel(); session = nil
         pendingText = ""
         pendingLanguage = ""
@@ -290,6 +302,29 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             DispatchQueue.main.async { self?.handleWarning(message) }
         })
         log(isReconnect ? "连续识别重连中…" : "连续识别连接中…")
+        streamStartedAt = Date().timeIntervalSince1970
+        scheduleStreamRotate()
+    }
+
+    /// 服务器约 1 分钟踢一次长连接：20 秒没语音就趁安静主动换一条新流，别让说话撞上被踢
+    private func scheduleStreamRotate() {
+        streamRotateWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.listening, self.session != nil else { return }
+            let now = Date().timeIntervalSince1970
+            let idle = now - max(self.lastVoiceActivity, self.streamStartedAt)
+            if idle >= self.streamMaxIdle && (self.state == .listening || self.state == .ready || self.state == .paused) {
+                self.log("自动：流闲置 \(Int(idle)) 秒，主动换新流防踢")
+                self.session?.cancel()
+                self.session = nil
+                self.localVad.reset()
+                self.openSession()
+            } else {
+                self.scheduleStreamRotate()
+            }
+        }
+        streamRotateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + streamMaxIdle, execute: work)
     }
 
     private func scheduleReconnect() {
@@ -322,12 +357,13 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         pendingText += text
         pendingLanguage = language
         pendingProbability = max(pendingProbability, transcription.probability)
+        if turnStartedAt == 0 { turnStartedAt = Date().timeIntervalSince1970 }
         state = .recognizing
         notice = ""
         onStateChange?()
         onNotice?()
         scheduleGroup()
-        log("自动听到（\(Engine.langName(language))）：\(text)")
+        log("自动听到（\(Engine.langName(language))，+\(Int(Date().timeIntervalSince1970 - (turnStartedAt)))s)：\(text)")
     }
 
     private func scheduleGroup() {
@@ -361,7 +397,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         state = .translating
         onTurnsChange?()
         onStateChange?()
-        log("自动成句（\(Engine.langName(language))）：\(text)")
+        let elapsed = Int(Date().timeIntervalSince1970 - turnStartedAt)
+        log("自动成句（\(Engine.langName(language))，距首个字 \(elapsed)s）：\(text)")
+        turnStartedAt = 0
         translate(turn)
     }
 
@@ -394,6 +432,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     private func translate(_ turn: Turn) {
         let terms = Settings.shared.model.termsEnabled
+        let started = Date().timeIntervalSince1970
         Backend.shared.translate(text: turn.text, source: turn.source,
                                  targets: [turn.target], terms: terms) { [weak self] result in
             DispatchQueue.main.async {
@@ -405,7 +444,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                     self.onNotice?()
                     self.onStateChange?()
                     self.resetIdle()
-                    self.log("自动：翻译失败 \(error.localizedDescription)")
+                    self.log("自动：翻译失败 \(error.localizedDescription)（耗时 \(Int(Date().timeIntervalSince1970 - started))s）")
                 case .success(let translations):
                     guard let text = translations[turn.target], !text.isEmpty else {
                         self.state = .listening
@@ -415,35 +454,32 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                         self.resetIdle()
                         return
                     }
+                    let cost = Int(Date().timeIntervalSince1970 - started)
+                    self.log("自动：译文（\(cost)s）：\(text)")
                     turn.translation = text
                     self.onTurnsChange?()
-                    self.requestSpeech(turn)
-                }
-            }
-        }
-    }
-
-    private func requestSpeech(_ turn: Turn) {
-        let wait: TimeInterval = turn.target == "ms" ? 20 : 45
-        Backend.shared.tts(text: turn.translation, lang: turn.target,
-                           voice: AutoEngine.voice(for: turn.target),
-                           rate: AutoEngine.rate(for: turn.target),
-                           terms: Settings.shared.model.termsEnabled,
-                           timeout: wait) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self = self, self.listening, self.current === turn else { return }
-                switch result {
-                case .failure(let error):
-                    self.state = .listening
-                    self.notice = "朗读失败：\(error.localizedDescription)"
-                    self.onNotice?()
-                    self.onStateChange?()
-                    self.resetIdle()
-                    self.log("自动：朗读失败 \(error.localizedDescription)")
-                case .success(let speech):
-                    turn.audio = speech.data
-                    self.onTurnsChange?()
-                    self.play(speech.data, restore: .listening)
+                    // 译文先上屏，TTS 紧跟着合成；合成好直接播，失败就回监听不卡流程
+                    Backend.shared.tts(text: text, lang: turn.target,
+                                       voice: AutoEngine.voice(for: turn.target),
+                                       rate: AutoEngine.rate(for: turn.target),
+                                       terms: terms, timeout: 45) { [weak self] ttsResult in
+                        DispatchQueue.main.async {
+                            guard let self = self, self.listening, self.current === turn else { return }
+                            switch ttsResult {
+                            case .failure(let error):
+                                self.log("自动：朗读失败 \(error.localizedDescription)，直接回监听")
+                                self.state = .listening
+                                self.notice = ""
+                                self.onNotice?()
+                                self.onStateChange?()
+                                self.resetIdle()
+                            case .success(let speech):
+                                turn.audio = speech.data
+                                self.onTurnsChange?()
+                                self.play(speech.data, restore: .listening)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -552,6 +588,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         guard listening, Date() >= listenAfter else { return }
         guard state == .listening || state == .recognizing else { return }
         onLevel?(level)
+        if level > 0.02 { lastVoiceActivity = Date().timeIntervalSince1970 }
         if localVad.update(level) {
             flushLocalSpeech()
         }
@@ -627,7 +664,8 @@ private final class LocalVad {
     private let calibrationSeconds: TimeInterval = 0.6
     private let startDelay: TimeInterval = 0.12
     private let minSpeech: TimeInterval = 0.30
-    private let endSilence: TimeInterval = 1.0
+    /// 说完 0.6 秒静音就切段（车间实测 1.0 秒太拖节奏；0.6 秒够分句又不切碎）
+    private let endSilence: TimeInterval = 0.6
     private let maxSpeech: TimeInterval = 12.0
 
     func reset(now: TimeInterval = Date().timeIntervalSince1970) {

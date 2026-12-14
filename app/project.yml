@@ -22,8 +22,8 @@ settings:
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
-    MARKETING_VERSION: "0.5.38"
-    CURRENT_PROJECT_VERSION: "60"
+    MARKETING_VERSION: "0.5.39"
+    CURRENT_PROJECT_VERSION: "61"
 
 targets:
   YiKouDai:
