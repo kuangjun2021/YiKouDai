@@ -20,6 +20,8 @@ final class Capture {
     private var onPacket: ((Data) -> Void)?
     private var onLevel: ((Float) -> Void)?
     private var denoiser: RNNoiseDenoiser?
+    /// 上一次配会话时选中的麦是不是蓝牙 HFP 麦。待命退回 .playback 后 availableInputs 就查不到输入了，靠这里记住
+    private(set) static var selectedIsBluetoothMic = false
 
     /// 一包 100 毫秒。后端的断句是按“喂进去的一整块”判断有没有人说话的：
     /// 实测同一句 8 秒语音，20 和 100 毫秒一包识别完整，200 和 500 毫秒一包开头几个字会被吃掉
@@ -65,6 +67,7 @@ final class Capture {
         try? session.setActive(true, options: [])
         let picked = pickInput(from: inputOptions())
         let isBluetoothMic = isBluetoothPort(picked)
+        Self.selectedIsBluetoothMic = isBluetoothMic
         // RNNoise 只吃 48k；蓝牙 HFP 麦优先按 16k（mSBC）协商，直接和 ASR 对齐
         try? session.setPreferredSampleRate(isBluetoothMic ? 16_000 : 48_000)
         if let picked = picked {

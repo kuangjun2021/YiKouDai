@@ -80,7 +80,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     /// 手机本地断句 + 上传闸门
     private let localVad = LocalVad()
 
-    /// 开口前攒着没发的包（100 毫秒一包，最多留 3 个 = 300 毫秒）：一开口先补发，第一个字不丢
+    /// 说话前攒着没发的包（100 毫秒一包，最多留 1.5 秒）：开口时从新往旧挑有声音的一段补发，第一个字不丢
     private var unsent: [Data] = []
     /// 翻译/朗读那几秒又说完的句子，先排着，回到监听再按顺序处理，不丢话
     private var deferred: [Transcription] = []
@@ -307,8 +307,15 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 self.notice = ""
                 self.onNotice?()
                 self.log(wasReconnecting ? "连续识别已重连就绪" : "连续识别已就绪")
-                // 重连那几秒要是已经有人开口：现在连上了，把攒着的补发上去
-                if self.localVad.speaking { self.beginUpload() }
+                // 重连那几秒说的话都攒在 unsent 里：连上了先按顺序补发
+                if self.uploading {
+                    let backlog = self.unsent
+                    self.unsent.removeAll()
+                    for packet in backlog { self.session?.sendAudio(packet) }
+                    if !backlog.isEmpty { self.log("重连后补发 \(backlog.count) 包") }
+                } else if self.localVad.speaking {
+                    self.beginUpload()
+                }
             }
         }, onSegment: { [weak self] transcription in
             DispatchQueue.main.async { self?.handleSegment(transcription) }
@@ -567,14 +574,15 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         state = .speaking
         onPlayingChange?(true)
         onStateChange?()
-        let limit = Double(data.count) / 32000.0 + 8.0
+        // 按播放器算出来的真实时长兜底（MP3 体积小，以前按 WAV 字节估算会把长句提前掐断）
+        let limit = Double(player.duration) + 2.5
         let work = DispatchWorkItem { [weak self, weak player] in
             guard let self = self, let player = player,
                   self.player === player, self.state == .speaking else { return }
             self.player = nil
             self.isPlaying = false
             player.stop()
-            self.listenAfter = Date().addingTimeInterval(0.45)
+            self.listenAfter = Date().addingTimeInterval(0.2)
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.localVad.reset()
@@ -592,7 +600,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             player = nil
             speechGuard?.cancel(); speechGuard = nil
             isPlaying = false
-            listenAfter = Date().addingTimeInterval(0.35)
+            listenAfter = Date().addingTimeInterval(0.2)
             let back = replayRestore ?? .listening
             replayRestore = nil
             localVad.reset()
@@ -613,7 +621,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
-            self.listenAfter = Date().addingTimeInterval(0.45)
+            self.listenAfter = Date().addingTimeInterval(0.2)
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.localVad.reset()
@@ -629,7 +637,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
-            self.listenAfter = Date().addingTimeInterval(0.35)
+            self.listenAfter = Date().addingTimeInterval(0.2)
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.localVad.reset()
@@ -655,14 +663,28 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func handlePacket(_ data: Data) {
-        guard listening, Date() >= listenAfter else { return }
+        guard listening else { return }
+        // 朗读中：喇叭余音不收
+        if state == .speaking { return }
+        // 朗读刚放完的一小会儿不急着判断说话，但包要攒着：等会儿开口时从这里补发，开头才不丢
+        if Date() < listenAfter {
+            unsent.append(data)
+            if unsent.count > 15 { unsent.removeFirst(unsent.count - 15) }
+            return
+        }
         guard state == .listening || state == .recognizing || state == .translating else { return }
         if uploading {
-            session?.sendAudio(data)
+            if let session = session {
+                session.sendAudio(data)
+            } else {
+                // 断线重连期间说的话先攒着（最多 3 秒），连上后补发
+                unsent.append(data)
+                if unsent.count > 30 { unsent.removeFirst(unsent.count - 30) }
+            }
         } else {
-            // 没人说话：只留着最近 1 秒当预卷，不占带宽
+            // 没人说话：留着最近 1.5 秒当预卷，不占带宽
             unsent.append(data)
-            if unsent.count > 3 { unsent.removeFirst(unsent.count - 3) }
+            if unsent.count > 15 { unsent.removeFirst(unsent.count - 15) }
         }
     }
 
@@ -675,19 +697,23 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         speechStartedAt = Date().timeIntervalSince1970
         let preRoll = unsent
         unsent.removeAll()
-        // 预卷里安静的包换成静音再发。实测（电脑对服务器 40 多遍）：识别引擎前面带着
-        // 200 毫秒以上的环境噪声，第一个词 4 次里会丢 1 次；前面是静音就一次不丢。
-        // 而完全不补预卷，开头 100 毫秒语音缺失时第一个字 6 次里切 5 次——所以必须有预卷，但要静音的。
-        let gate = max(localVad.noiseFloor * 3, 0.006)
-        var audible = 0
-        for packet in preRoll {
-            let quiet = Capture.rms(ofPacket: packet) < gate
-            if !quiet { audible += 1 }
-            session?.sendAudio(quiet ? Capture.silentPacket(like: packet) : packet)
+        // 从最新的包往回挑“有声音的连续一段”（最多 6 包 = 600 毫秒），更早不要：
+        // 实测预卷里带一长段环境噪声，识别引擎会把第一个词当噪声吃掉；而开口说的头一两个字
+        // 往往轻声（低于开口门限），要往回多看一点才补得回来。安静包（底噪的 1.8 倍以下）一律不要。
+        let gate = max(localVad.noiseFloor * 1.8, 0.004)
+        var keep: [Data] = []
+        for packet in preRoll.reversed() {
+            if Capture.rms(ofPacket: packet) >= gate {
+                keep.insert(packet, at: 0)
+                if keep.count >= 6 { break }
+            } else {
+                break
+            }
         }
+        for packet in keep { session?.sendAudio(packet) }
         resetIdle()
-        log(String(format: "开口（电平 %.3f，底噪 %.3f），开始上传，预卷 %ld 包（%ld 包有声音）",
-                   localVad.lastLevel, localVad.noiseFloor, preRoll.count, audible))
+        log(String(format: "开口（电平 %.3f，底噪 %.3f），开始上传，补发 %ld 包（攒了 %ld 包）",
+                   localVad.lastLevel, localVad.noiseFloor, keep.count, preRoll.count))
     }
 
     /// 本地判到“说完了”：够响的一段让后端立刻出字；只是轻响的一段直接作废，不去识别
@@ -704,7 +730,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             if let session = self.session {
                 if wasWeak {
                     session.cancelContinuous()
-                    self.ignoreSegmentsUntil = sentAt + 1.5
+                    self.ignoreSegmentsUntil = sentAt + 0.8
                     self.log(String(format: "轻响了一下（峰值 %.3f），这段不要", peak))
                     return
                 }
@@ -763,7 +789,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 private final class LocalVad {
     enum Event { case started, ended }
 
-    private(set) var noiseFloor: Float = 0.01
+    private(set) var noiseFloor: Float = 0.003
+    private var speechDuringCalibration = false
     private(set) var speaking = false
     private(set) var lastLevel: Float = 0
     private var calibrating = true
@@ -784,15 +811,17 @@ private final class LocalVad {
     private let maxSpeech: TimeInterval = 12.0
 
     // 实测 E13：底噪 0.002～0.003，正常说话 0.07；以前下限压到 0.005，一点轻响（0.008）就误触发
-    var startThreshold: Float { max(0.012, noiseFloor * 4 + 0.004) }
+    var startThreshold: Float { max(0.009, noiseFloor * 3 + 0.003) }
     private var endThreshold: Float { max(0.008, noiseFloor * 2 + 0.003) }
     /// 这一段够不够响：峰值不到开口门限的 1.8 倍，就算轻响
     var segmentIsWeak: Bool { segPeak < startThreshold * 1.8 }
     private(set) var segPeak: Float = 0
 
     func reset(now: TimeInterval = Date().timeIntervalSince1970) {
-        noiseFloor = 0.01
+        // 不回到 0.01 重新盲等：沿用上一次量到的底噪，校准改成“边听边校准”。
+        // 朗读刚放完、会话刚开始时老爹经常马上接话，以前这 0.6 秒不判断说话，开头就丢了。
         calibrating = true
+        speechDuringCalibration = false
         calibrationUntil = now + calibrationSeconds
         calibrationSamples.removeAll(keepingCapacity: true)
         speaking = false
@@ -811,22 +840,28 @@ private final class LocalVad {
         speaking = false
         aboveSince = nil
         lastSpeechAt = now
-        ignoreUntil = now + 0.2
+        ignoreUntil = now + 0.1
     }
 
     /// 已经发过切段：先闭嘴一小会，等 start 回来
     func markFlushed(now: TimeInterval = Date().timeIntervalSince1970) {
         speaking = false
         aboveSince = nil
-        ignoreUntil = now + 0.4
+        ignoreUntil = now + 0.2
     }
 
     func update(_ level: Float, now: TimeInterval = Date().timeIntervalSince1970) -> Event? {
         lastLevel = level
         if calibrating {
-            calibrationSamples.append(max(0, level))
-            if now < calibrationUntil { return nil }
-            finishCalibrationIfNeeded(now)
+            // 校准期间照常判断有没有人说话；有人说话的帧不算底噪，超过 0.6 秒就收工
+            if level >= startThreshold {
+                speechDuringCalibration = true
+                finishCalibrationIfNeeded(now)
+            } else {
+                calibrationSamples.append(max(0, level))
+                if now < calibrationUntil { return nil }
+                finishCalibrationIfNeeded(now)
+            }
         }
         guard now >= ignoreUntil else { return nil }
 
@@ -877,10 +912,12 @@ private final class LocalVad {
     private func finishCalibrationIfNeeded(_ now: TimeInterval) {
         guard calibrating else { return }
         calibrating = false
-        guard !calibrationSamples.isEmpty else {
-            noiseFloor = 0.01
+        // 校准期间听到有人说话：样本被说话占了，别拿它当底噪，沿用原来的底噪
+        if speechDuringCalibration {
+            calibrationSamples.removeAll(keepingCapacity: true)
             return
         }
+        guard !calibrationSamples.isEmpty else { return }
         // 取 20% 分位，避免把偶尔一声咳嗽当成环境噪声
         let sorted = calibrationSamples.sorted()
         let idx = min(sorted.count - 1, max(0, sorted.count / 5))

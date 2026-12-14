@@ -2,6 +2,8 @@ import Foundation
 
 /// 把后端朗读音频的峰值拉到接近满刻度，让手机外放尽量响。
 /// 只处理 16 位 PCM 的 WAV，别的格式原样返回，不动。
+/// MP3 增强不了：请求时已经把「外放增强」开关告诉后台（normalize），
+/// 由后台在编码前放大，这里只需要如实说明，免得诊断日志看起来像没生效。
 enum Loudness {
     struct Result {
         let data: Data
@@ -18,6 +20,9 @@ enum Loudness {
             return Result(data: data, peak: 0, gain: 1, note: "外放增强关，原样播放")
         }
         guard let info = wavInfo(data) else {
+            if isMP3(data) {
+                return Result(data: data, peak: 0, gain: 1, note: "MP3：增强已由后台在编码前完成")
+            }
             return Result(data: data, peak: 0, gain: 1, note: "不是 PCM WAV，原样播放")
         }
         guard info.format == 1, info.bits == 16, info.channels >= 1,
@@ -134,5 +139,13 @@ enum Loudness {
         guard format != 0, dataOffset >= 0, dataSize > 0 else { return nil }
         return Info(format: format, channels: channels, bits: bits,
                     blockAlign: blockAlign, dataOffset: dataOffset, dataSize: dataSize)
+    }
+
+    /// MP3 文件头：要么是 ID3 标签（"ID3"），要么直接是帧同步 0xFF Ex。
+    private static func isMP3(_ data: Data) -> Bool {
+        guard data.count >= 3 else { return false }
+        let bytes = [UInt8](data.prefix(3))
+        if bytes == [0x49, 0x44, 0x33] { return true }           // "ID3"
+        return bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0
     }
 }

@@ -58,6 +58,8 @@ final class AsrSession {
     private(set) var lastCloseInfo = ""
     /// 一句一次会话的模式下，连接阶段已经连了几次（握手失败会自动再连）
     private var connectAttempts = 0
+    /// 每开一条新连接加一：旧连接被取消后报的错不算数
+    private var connectionGen = 0
 
     /// queue 上的操作都走这里，避免几条线程同时改状态
     private func onQueue(_ block: @escaping (AsrSession) -> Void) {
@@ -113,13 +115,14 @@ final class AsrSession {
             return
         }
         connectAttempts += 1
+        connectionGen += 1
         do {
             let t = URLSession.shared.webSocketTask(with: url)
             task = t
             t.resume()
             sendRaw(.string(Self.json(["type": "auth", "key": settings.model.apiKey, "client": settings.model.clientName])))
             arm(10, "连接") { $0.fail(BackendError.timeout("连接")) }
-            receiveLoop()
+            receiveLoop(gen: connectionGen)
         }
     }
 
@@ -214,11 +217,11 @@ final class AsrSession {
 
     // MARK: - 内部
 
-    private func receiveLoop() {
+    private func receiveLoop(gen: Int) {
         task?.receive { [weak self] result in
             guard let self = self else { return }
             self.queue.async {
-                guard !self.finished else { return }
+                guard !self.finished, gen == self.connectionGen else { return }
                 switch result {
                 case .failure(let error):
                     self.fail(error)
@@ -231,7 +234,7 @@ final class AsrSession {
                     @unknown default:
                         break
                     }
-                    if !self.finished { self.receiveLoop() }
+                    if !self.finished, gen == self.connectionGen { self.receiveLoop(gen: gen) }
                 }
             }
         }
@@ -334,9 +337,11 @@ final class AsrSession {
         timer.schedule(deadline: .now() + 25, repeating: 25, leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             guard let self = self, !self.finished else { return }
+            let gen = self.connectionGen
             self.task?.sendPing { [weak self] error in
                 guard let self = self, let error = error else { return }
                 self.queue.async {
+                    guard gen == self.connectionGen else { return }
                     self.fail(error)
                 }
             }
@@ -346,9 +351,12 @@ final class AsrSession {
     }
 
     private func sendRaw(_ message: URLSessionWebSocketTask.Message) {
+        let gen = connectionGen
         task?.send(message) { [weak self] error in
             guard let self = self, let error = error else { return }
             self.queue.async {
+                // 旧连接被取消时报的错不算数
+                guard gen == self.connectionGen else { return }
                 self.fail(error)
             }
         }
@@ -542,6 +550,12 @@ final class Backend {
             "chunkIndex": 0,
             "chunkCount": 1,
             "terms": terms,
+            // 向后台要 MP3：体积约为 WAV 的 1/7，公网下载快得多、不容易断。
+            // 老后台不认识这个字段，会照旧回 WAV，AVAudioPlayer 两种都能播。
+            "format": "mp3",
+            // 外放增强交给后台做：MP3 没法在手机里按采样点放大（Loudness 只认 PCM WAV）。
+            // 后台如果回了 WAV，手机这边的 Loudness 仍会按原规则放大，不会两边重复生效。
+            "normalize": Settings.shared.model.loudBoost,
         ]
         let started = Date()
         guard let baseRequest = authorizedRequest("/v1/tts", method: "POST", body: body, timeout: timeout) else {

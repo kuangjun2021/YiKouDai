@@ -68,6 +68,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var started = false
     /// 点过“退出”以后就是停止状态：不占音频、不响应按键
     private(set) var isDormant = false
+    /// 蓝牙麦手动模式：空闲时是否已退回 A2DP 媒体待命（等单击耳机键；下一句开始再切回 HFP 麦）
+    private var bluetoothStandbyActive = false
     /// 人在自动模式页时手动引擎整体让位：媒体键不唤醒手动，转给自动模式处理
     var suspendedForAuto = false
     /// 自动模式把“播放/暂停”接过去了；置 nil 表示手动引擎自己处理
@@ -92,7 +94,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             }
         }
         registerKeys()
-        publishNowPlaying()
+        if bluetoothStandbyActive {
+            publishNowPlaying(subtitle: "译口袋 · 按耳机键开始")
+        } else {
+            publishNowPlaying()
+        }
 
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -137,23 +143,106 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             self.applySession()
             SoundBoard.shared.startKeepingAlive()
         }
-        log("已启动。麦克风：" + Capture.inputDescription())
+        if bluetoothStandbyActive {
+            log("已启动。蓝牙麦待命（A2DP 媒体通道），开始时自动切回 HFP 麦")
+        } else {
+            log("已启动。麦克风：" + Capture.inputDescription())
+        }
     }
 
     /// 设置改了以后重新配一遍音频会话
     func applySession() {
         guard !isDormant else { return }
         Capture.setupSession()
+        // 选的是蓝牙麦：空闲时不占 HFP 麦（占着它 E13 固件会把单击当成挂断自己吞掉），退回 A2DP 媒体待命
+        if usesBluetoothMic && state == .idle {
+            enterBluetoothStandby("空闲")
+            return
+        }
+        bluetoothStandbyActive = false
         SoundBoard.shared.startKeepingAlive()
         // 前台时把麦克风点着：后台按键才能直接接上，不用新开录音
         let hot = Capture.shared.arm()
         log(hot ? "麦克风已保持待命（后台按键可用）" : "麦克风待命没开起来（可能是后台或没给权限）")
     }
 
+    /// 现在选的录入麦是不是蓝牙 HFP 麦。
+    /// 待命退回 .playback 后 availableInputs/currentRoute 都没有输入，只能靠上次配会话记下的；
+    /// 那次没记到（比如启动时眼镜还没连上）就看设置里选的 UID（HFP 麦 UID 形如 xx:xx-tsco）。
+    private var usesBluetoothMic: Bool {
+        guard Settings.shared.model.allowBluetoothMic else { return false }
+        if Capture.selectedIsBluetoothMic { return true }
+        if Capture.currentRouteIsBluetoothInput() { return true }
+        let wanted = Settings.shared.model.preferredInputUID.lowercased()
+        return wanted.hasSuffix("-tsco") || wanted.contains("bluetooth")
+    }
+
+    /// 蓝牙麦手动模式待命：退回 A2DP（.playback，不占 HFP 麦）+ 静音保活 + NowPlaying。
+    /// 占着 HFP 时 E13 固件把单击当成“挂断”自己吞掉，单击镜腿没反应；退回音乐态才能收到“播放/暂停”
+    private func enterBluetoothStandby(_ reason: String) {
+        let already = bluetoothStandbyActive
+        bluetoothStandbyActive = true
+        speakGuard?.cancel()
+        Capture.shared.shutdown()
+        Capture.setupAutoStandbySession()
+        SoundBoard.shared.startKeepingAlive()
+        publishNowPlaying(subtitle: "译口袋 · 按耳机键开始")
+        if !already { log("蓝牙麦待命（\(reason)）：退回 A2DP 媒体通道，单击耳机键开始") }
+    }
+
+    /// 一句结束后回到蓝牙媒体待命；休眠、自动模式页让位、非蓝牙麦时不切
+    private func settleBluetoothStandby() {
+        guard !isDormant, !suspendedForAuto, usesBluetoothMic else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, !self.isDormant, !self.suspendedForAuto,
+                  self.state == .idle, self.usesBluetoothMic else { return }
+            self.enterBluetoothStandby("一句结束")
+        }
+    }
+
+    /// 设置页改了声音设备/麦克风之后调用：手动模式按新配置重配会话；自动模式页维持原逻辑
+    func audioSettingsChanged() {
+        if suspendedForAuto {
+            Capture.setupSession()
+            Capture.shared.restartEngine()
+            return
+        }
+        guard !isDormant else {
+            Capture.setupSession()
+            return
+        }
+        if state != .idle {
+            // 正在一句里：先更新会话和热麦，等这一句结束再按新配置落到待命
+            Capture.setupSession()
+            Capture.shared.restartEngine()
+            return
+        }
+        applySession()
+    }
+
+    /// 设置页“试音 5 秒”：蓝牙麦待命时音频会话是 .playback，试音前临时切回录音会话（HFP）
+    func prepareForTest() {
+        guard !suspendedForAuto, !isDormant, state == .idle else { return }
+        Capture.setupSession()
+        bluetoothStandbyActive = false
+    }
+
+    /// 试音结束：蓝牙麦模式退回 A2DP 待命，别把眼镜留在通话态
+    func finishTest() {
+        guard !suspendedForAuto, !isDormant, state == .idle else { return }
+        Capture.shared.shutdown()
+        if usesBluetoothMic {
+            enterBluetoothStandby("试音结束")
+        } else {
+            applySession()
+        }
+    }
+
     /// 按需启动：用完点“退出”，把后台保活关掉，手机不再发热
     func sleep() {
         guard !isDormant else { return }
         isDormant = true
+        bluetoothStandbyActive = false
         abort(tone: nil)
         SoundBoard.shared.stopKeepingAlive()
         // 先把热麦关掉，再放开音频会话
@@ -170,6 +259,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         guard isDormant else { return }
         isDormant = false
         SoundBoard.shared.startKeepingAlive()
+        if usesBluetoothMic {
+            // 选了蓝牙麦：恢复后也退回 A2DP 媒体待命，单击耳机键才会送进来；开始时自动切回 HFP 麦
+            enterBluetoothStandby("已恢复")
+            log("已恢复，蓝牙媒体待命，可以按耳机键了")
+            onStateChange?(state)
+            return
+        }
+        bluetoothStandbyActive = false
         Capture.setupSession()
         let hot = Capture.shared.arm()
         if !hot {
@@ -369,23 +466,36 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         turns.append(turn)
         if turns.count > 50 { turns.removeFirst(turns.count - 50) }
         setState(listening)
-        log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
+        bluetoothStandbyActive = false
 
-        // 先放提示音，放完再开麦，免得把提示音录进去
-        SoundBoard.shared.play(who == .me ? .startMe : .startThem) { [weak self] in
+        // 蓝牙麦待命时先切回 HFP 并等路由到位（最多 2 秒），再放提示音、开麦；
+        // 内置麦立即通过，和原来一样
+        let begin: () -> Void = { [weak self] in
             guard let self = self, self.current === turn, self.state == listening else { return }
-            self.openMic(who, turn: turn)
-        }
+            self.log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
 
-        // 多久没人说话就取消
-        let limit = auto ? 5.0 : max(3.0, Settings.shared.model.idleTimeout)
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.current === turn, !self.heardSpeech else { return }
-            self.abort(tone: auto ? nil : .error)
-            if !auto { self.log("\(Int(limit)) 秒没人说话，取消了") }
+            // 先放提示音，放完再开麦，免得把提示音录进去
+            SoundBoard.shared.play(who == .me ? .startMe : .startThem) { [weak self] in
+                guard let self = self, self.current === turn, self.state == listening else { return }
+                self.openMic(who, turn: turn)
+            }
+
+            // 多久没人说话就取消
+            let limit = auto ? 5.0 : max(3.0, Settings.shared.model.idleTimeout)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.current === turn, !self.heardSpeech else { return }
+                self.abort(tone: auto ? nil : .error)
+                if !auto { self.log("\(Int(limit)) 秒没人说话，取消了") }
+            }
+            self.idleWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
         }
-        idleWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
+        if usesBluetoothMic {
+            log("切回蓝牙麦（HFP）…")
+            Capture.prepareForStart(done: begin)
+        } else {
+            begin()
+        }
     }
 
     private func openMic(_ who: Who, turn: Turn) {
@@ -523,6 +633,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         guard !text.isEmpty else {
             log("没有可读的译文")
             setState(.idle)
+            settleBluetoothStandby()
             return
         }
         turn.spokenLang = lang
@@ -552,6 +663,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                     }
                     self.log("朗读失败：\(error.localizedDescription)")
                     self.setState(.idle)
+                    self.settleBluetoothStandby()
                 case .success(let speech):
                     self.log("后端合成\(Self.langName(lang))声音用了 \(String(format: "%.1f", speech.seconds)) 秒")
                     turn.audio = speech.data
@@ -569,6 +681,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             setState(.idle)
             playingWho = nil
             onPlaybackChange?(nil)
+            settleBluetoothStandby()
             return
         }
         player.delegate = self
@@ -578,8 +691,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         playingWho = who
         onPlaybackChange?(who)
         log("开始播放 \(String(format: "%.1f", player.duration)) 秒的声音，音量 \(String(format: "%.1f", player.volume))")
-        // 兜底：按字节粗估时长，再留 8 秒，到点还没放完就强制回待命
-        let limit = Double(data.count) / 32000.0 + 8.0
+        // 兜底：按播放器算出来的真实时长再留 4 秒（MP3 体积小，按 WAV 字节估算会把长句提前掐断）
+        let limit = Double(player.duration) + 4.0
         let work = DispatchWorkItem { [weak self, weak player] in
             guard let self = self, let player = player, self.speaker === player, self.state == .speaking else { return }
             self.log("朗读没有正常结束，回到待命")
@@ -588,6 +701,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             self.setState(.idle)
             self.playingWho = nil
             self.onPlaybackChange?(nil)
+            self.settleBluetoothStandby()
         }
         speakGuard = work
         DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
@@ -602,6 +716,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             self.playingWho = nil
             self.onPlaybackChange?(nil)
             self.afterSpeaking()
+            self.settleBluetoothStandby()
         }
     }
 
@@ -616,6 +731,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                 self.setState(.idle)
                 self.playingWho = nil
                 self.onPlaybackChange?(nil)
+                self.settleBluetoothStandby()
             }
         }
     }
@@ -637,6 +753,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         if state == .speaking { setState(.idle) }
         playingWho = nil
         onPlaybackChange?(nil)
+        settleBluetoothStandby()
     }
 
     /// 这一回合不要了：停录音、停识别，回到待命。tone 传 nil 就不出声
@@ -658,6 +775,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
         setState(.idle)
         if let tone = tone { SoundBoard.shared.play(tone) }
+        settleBluetoothStandby()
     }
 
     // MARK: - 辅助键和页面会调的操作
@@ -770,6 +888,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         turns.removeAll()
         current = nil
         setState(.idle)
+        settleBluetoothStandby()
     }
 
     func clearLogs() {

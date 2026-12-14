@@ -1706,8 +1706,7 @@ final class MicController: UIViewController {
             guard let self = self else { return }
             Settings.shared.model.allowBluetoothMic = self.btMicSwitch.isOn
             Settings.shared.save()
-            Capture.setupSession()
-            Capture.shared.restartEngine()
+            Engine.shared.audioSettingsChanged()
             Engine.shared.note(self.btMicSwitch.isOn ? "允许蓝牙耳机麦：开" : "允许蓝牙耳机麦：关")
             self.refresh()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -1880,7 +1879,7 @@ final class MicController: UIViewController {
             button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
             button.addAction(UIAction { [weak self] _ in
                 Capture.selectInput(input)
-                Capture.shared.restartEngine()
+                Engine.shared.audioSettingsChanged()
                 self?.refresh()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                     self?.refresh()
@@ -1912,8 +1911,7 @@ final class MicController: UIViewController {
             button.addAction(UIAction { [weak self] _ in
                 Settings.shared.model.outputMode = value
                 Settings.shared.save()
-                Capture.setupSession()
-                Capture.shared.restartEngine()
+                Engine.shared.audioSettingsChanged()
                 self?.refresh()
             }, for: .touchUpInside)
             outputStack.addArrangedSubview(button)
@@ -1980,6 +1978,8 @@ final class MicController: UIViewController {
     @objc private func startTest() {
         guard !testing else { return }
         peak = 0
+        // 蓝牙麦待命时音频会话是 .playback（A2DP），试音前先临时切回录音会话（HFP）
+        Engine.shared.prepareForTest()
         do {
             try Capture.shared.start(channel: 0, onPacket: { _ in }, onLevel: { [weak self] level in
                 DispatchQueue.main.async {
@@ -1989,6 +1989,7 @@ final class MicController: UIViewController {
                 }
             })
         } catch {
+            Engine.shared.finishTest()
             levelLabel.text = "录音启动失败：\(error.localizedDescription)"
             return
         }
@@ -2004,6 +2005,7 @@ final class MicController: UIViewController {
         testing = false
         testWork?.cancel()
         Capture.shared.stop()
+        Engine.shared.finishTest()
         let percent = min(100, Double(peak) * 400)
         levelLabel.text = peak < 0.005 ? "几乎没听到声音。换个麦克风，或者离麦近一点再试。" : String(format: "听到了，最大音量 %.0f%%", percent)
     }
