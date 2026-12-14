@@ -1671,6 +1671,7 @@ final class MicController: UIViewController {
     private let outTestLabel = makeLabel("", size: 13, color: .ykMuted)
     private let boostSwitch = UISwitch()
     private let denoiseSwitch = UISwitch()
+    private let btMicSwitch = UISwitch()
     private var volumeObservation: NSKeyValueObservation?
     private var routeObserver: NSObjectProtocol?
     private var picked: AVAudioSessionPortDescription?
@@ -1691,6 +1692,30 @@ final class MicController: UIViewController {
         stack.addArrangedSubview(currentLabel)
         stack.addArrangedSubview(actualLabel)
         stack.addArrangedSubview(rateLabel)
+
+        let btMicRow = UIStackView()
+        btMicRow.axis = .horizontal
+        btMicRow.alignment = .center
+        btMicRow.spacing = 12
+        btMicRow.addArrangedSubview(makeLabel("允许蓝牙耳机麦（HFP）", size: 15, color: .ykFg))
+        btMicRow.addArrangedSubview(btMicSwitch)
+        btMicSwitch.isOn = Settings.shared.model.allowBluetoothMic
+        btMicSwitch.onTintColor = .ykAccent
+        btMicSwitch.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            Settings.shared.model.allowBluetoothMic = self.btMicSwitch.isOn
+            Settings.shared.save()
+            Capture.setupSession()
+            Capture.shared.restartEngine()
+            Engine.shared.note(self.btMicSwitch.isOn ? "允许蓝牙耳机麦：开" : "允许蓝牙耳机麦：关")
+            self.refresh()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.refresh()
+            }
+        }, for: .valueChanged)
+        stack.addArrangedSubview(btMicRow)
+        stack.addArrangedSubview(makeLabel("打开后下面列表才会显示蓝牙耳机/眼镜的麦克风；蓝牙通话通道为 8k/16k，RNNoise 会自动停用。", size: 13, color: .ykMuted))
+
         stack.addArrangedSubview(makeLabel("用哪个麦录入", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
         let refreshButton = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
@@ -1783,6 +1808,7 @@ final class MicController: UIViewController {
                                                               object: nil, queue: .main) { [weak self] _ in
             self?.updateVolume()
             self?.updateRoute()
+            self?.updateInputStatus()
         }
         refresh()
     }
@@ -1838,11 +1864,21 @@ final class MicController: UIViewController {
                 Capture.selectInput(input)
                 Capture.shared.restartEngine()
                 self?.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.refresh()
+                }
             }, for: .touchUpInside)
             listStack.addArrangedSubview(button)
         }
-        let bt = picked?.portType.rawValue.uppercased().contains("BLUETOOTH") ?? false
-        warningLabel.text = bt ? "现在选的是蓝牙耳机麦：耳机上的播放/暂停键可能不能用；要按键就换回手机麦或 Lightning 麦。" : ""
+        let bt = Capture.isBluetoothPort(picked)
+        if bt {
+            let speakerHint = Settings.shared.model.outputMode == "speaker"
+                ? " 已自动改为蓝牙通道出声（iOS 不支持蓝牙麦同时强制手机扬声器）。"
+                : ""
+            warningLabel.text = "现在选的是蓝牙耳机麦：蓝牙通话通道采样率较低，耳机触控键也可能失效。" + speakerHint
+        } else {
+            warningLabel.text = ""
+        }
         warningLabel.isHidden = !bt
 
         outputStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -1915,6 +1951,7 @@ final class MicController: UIViewController {
         case .builtInReceiver: return "听筒"
         case .headphones: return "有线耳机"
         case .bluetoothA2DP: return "蓝牙音箱"
+        case .bluetoothHFP: return "蓝牙通话耳机"
         case .bluetoothLE: return "蓝牙耳机"
         case .usbAudio: return "USB 音频"
         case .headsetMic: return "耳机麦"

@@ -26,29 +26,47 @@ final class Capture {
 
     // MARK: - 音频会话
 
+    /// 判断某个音频端口是不是蓝牙输入/输出（HFP / A2DP / LE）
+    static func isBluetoothPort(_ port: AVAudioSessionPortDescription?) -> Bool {
+        port?.portType.rawValue.uppercased().contains("BLUETOOTH") ?? false
+    }
+
     /// 配好声音怎么进、怎么出：出声走音箱，进声走“麦克风”页选的那个设备
     static func setupSession() {
         let session = AVAudioSession.sharedInstance()
+        let allowBT = Settings.shared.model.allowBluetoothMic
+        // 默认只留 A2DP：蓝牙耳机/音箱只负责放音，媒体键不被 HFP 通话模式吃掉；
+        // 打开“允许蓝牙耳机麦（HFP）”后加上 .allowBluetooth，列表里才看得到蓝牙耳机/眼镜的麦。
+        let options: AVAudioSession.CategoryOptions = allowBT
+            ? [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+            : [.allowBluetoothA2DP, .defaultToSpeaker]
         do {
-            // 只留 A2DP：蓝牙耳机/音箱只负责放音，不能再被选成麦克风。
-            // 这样耳机一直留在媒体模式，播放/暂停键不会被 HFP 通话模式吃掉；
-            // 录入只用 iPhone 麦或 Lightning 麦（LARK）。
-            try session.setCategory(.playAndRecord, mode: .default,
-                                    options: [.allowBluetoothA2DP, .defaultToSpeaker])
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
         } catch {
             try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         }
-        if let picked = pickInput(from: inputOptions()) {
-            try? session.setPreferredInput(picked)
-        }
-        // RNNoise 只吃 48k；iPhone 自带的麦一般都能到 48k
+        // RNNoise 只吃 48k；iPhone 自带的麦一般都能到 48k，蓝牙 HFP 麦由系统协商为 8k/16k
         try? session.setPreferredSampleRate(48_000)
         try? session.setActive(true, options: [])
-        // 播放设备：auto 跟着耳机/蓝牙音箱走；speaker 强制手机扬声器
-        if Settings.shared.model.outputMode == "speaker" {
-            try? session.overrideOutputAudioPort(.speaker)
-        } else {
+        let picked = pickInput(from: inputOptions())
+        let isBluetoothMic = isBluetoothPort(picked)
+        if isBluetoothMic {
+            // iOS 上 overrideOutputAudioPort(.speaker) 会连输入一起拉回内置麦，把刚选的蓝牙麦踢掉；
+            // 所以先清掉扬声器覆写，再锁蓝牙 HFP 麦。
             try? session.overrideOutputAudioPort(.none)
+            if let picked = picked {
+                try? session.setPreferredInput(picked)
+            }
+        } else {
+            if let picked = picked {
+                try? session.setPreferredInput(picked)
+            }
+            // 播放设备：auto 跟着耳机/蓝牙音箱走；speaker 强制手机扬声器
+            if Settings.shared.model.outputMode == "speaker" {
+                try? session.overrideOutputAudioPort(.speaker)
+            } else {
+                try? session.overrideOutputAudioPort(.none)
+            }
         }
     }
 

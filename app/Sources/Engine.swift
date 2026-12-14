@@ -227,6 +227,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             gesture = .double
         } else if commandID == model.commandForTriple {
             gesture = .triple
+        } else if (commandID == "previous" || commandID == "next"),
+                  (model.commandForTriple == "next" || model.commandForTriple == "previous") {
+            // 左右耳切歌有时一侧发上一曲、一侧发下一曲；未单独分配给双击时，统一按三击/切歌侧处理
+            gesture = .triple
+            log("耳机键：\(name)（按三击/切歌处理）")
         } else {
             log("耳机键：\(name)（没有分配手势）")
             return

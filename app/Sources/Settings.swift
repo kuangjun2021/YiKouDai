@@ -53,6 +53,8 @@ final class Settings {
         var loudBoost = true
         // 手机端实时降噪：off / rnnoise（后面可加 gtcrn）
         var denoiseMode = "off"
+        // 是否允许蓝牙耳机/眼镜麦克风（HFP 通话通道）；默认关，避免抢占 A2DP 和媒体键
+        var allowBluetoothMic = false
 
         init() {}
 
@@ -87,6 +89,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .cardTextColor) { cardTextColor = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .loudBoost) { loudBoost = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .denoiseMode) { denoiseMode = v }
+            if let v = try c.decodeIfPresent(Bool.self, forKey: .allowBluetoothMic) { allowBluetoothMic = v }
         }
     }
 
