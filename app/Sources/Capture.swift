@@ -300,7 +300,41 @@ final class Capture {
         Engine.shared.note("麦克风采样率 \(rate) Hz；上传 \(Self.currentUploadRate() / 1000)k，每包 100 毫秒；\(denoiseText)")
     }
 
-    /// 把攒着不够一包的尾巴（最多半秒）交出来。说完那一刻调用，最后一个字才不会卡在半包里
+    /// 一个音频包里有几个采样。包格式：4 字节小端的说明长度 + JSON 说明 + 16 位 PCM
+    static func sampleCount(ofPacket packet: Data) -> Int {
+        guard packet.count > 4 else { return 0 }
+        let header = Int(UInt32(packet[0]) | UInt32(packet[1]) << 8
+                         | UInt32(packet[2]) << 16 | UInt32(packet[3]) << 24)
+        let body = packet.count - 4 - header
+        return header > 0 && body > 0 ? body / 2 : 0
+    }
+
+    /// 一个音频包里声音的强弱（均方根）
+    static func rms(ofPacket packet: Data) -> Float {
+        guard packet.count > 4 else { return 0 }
+        let header = Int(UInt32(packet[0]) | UInt32(packet[1]) << 8
+                         | UInt32(packet[2]) << 16 | UInt32(packet[3]) << 24)
+        let start = 4 + header
+        guard header > 0, start < packet.count else { return 0 }
+        var sum: Double = 0
+        var n = 0
+        var i = start
+        while i + 1 < packet.count {
+            let v = Int16(bitPattern: UInt16(packet[i]) | UInt16(packet[i + 1]) << 8)
+            let f = Double(v) / 32768
+            sum += f * f
+            n += 1
+            i += 2
+        }
+        return n > 0 ? Float((sum / Double(n)).squareRoot()) : 0
+    }
+
+    /// 同样长度的静音包
+    static func silentPacket(like packet: Data) -> Data {
+        makePacket([Int16](repeating: 0, count: sampleCount(ofPacket: packet)))
+    }
+
+    /// 把攒着不够一包的尾巴（最多 100 毫秒）交出来。说完那一刻调用，最后一个字才不会卡在半包里
     func takePartialPacket() -> Data? {
         queue.sync { () -> Data? in
             guard active, !frame.isEmpty else { return nil }

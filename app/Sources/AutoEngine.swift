@@ -80,7 +80,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     /// 手机本地断句 + 上传闸门
     private let localVad = LocalVad()
 
-    /// 开口前攒着没发的包（100 毫秒一包，最多留 1 秒）：一开口先补发，第一个字不丢
+    /// 开口前攒着没发的包（100 毫秒一包，最多留 3 个 = 300 毫秒）：一开口先补发，第一个字不丢
     private var unsent: [Data] = []
     /// 翻译/朗读那几秒又说完的句子，先排着，回到监听再按顺序处理，不丢话
     private var deferred: [Transcription] = []
@@ -674,7 +674,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         } else {
             // 没人说话：只留着最近 1 秒当预卷，不占带宽
             unsent.append(data)
-            if unsent.count > 10 { unsent.removeFirst(unsent.count - 10) }
+            if unsent.count > 3 { unsent.removeFirst(unsent.count - 3) }
         }
     }
 
@@ -687,10 +687,19 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         speechStartedAt = Date().timeIntervalSince1970
         let preRoll = unsent
         unsent.removeAll()
-        for packet in preRoll { session?.sendAudio(packet) }
+        // 预卷里安静的包换成静音再发。实测（电脑对服务器 40 多遍）：识别引擎前面带着
+        // 200 毫秒以上的环境噪声，第一个词 4 次里会丢 1 次；前面是静音就一次不丢。
+        // 而完全不补预卷，开头 100 毫秒语音缺失时第一个字 6 次里切 5 次——所以必须有预卷，但要静音的。
+        let gate = max(localVad.noiseFloor * 3, 0.006)
+        var audible = 0
+        for packet in preRoll {
+            let quiet = Capture.rms(ofPacket: packet) < gate
+            if !quiet { audible += 1 }
+            session?.sendAudio(quiet ? Capture.silentPacket(like: packet) : packet)
+        }
         resetIdle()
-        log(String(format: "开口（电平 %.3f，底噪 %.3f），开始上传，预卷 %ld 包",
-                   localVad.lastLevel, localVad.noiseFloor, preRoll.count))
+        log(String(format: "开口（电平 %.3f，底噪 %.3f），开始上传，预卷 %ld 包（%ld 包有声音）",
+                   localVad.lastLevel, localVad.noiseFloor, preRoll.count, audible))
     }
 
     /// 本地判到“说完了”：够响的一段让后端立刻出字；只是轻响的一段直接作废，不去识别
