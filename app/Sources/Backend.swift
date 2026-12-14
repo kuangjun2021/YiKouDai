@@ -54,6 +54,8 @@ final class AsrSession {
     private var onSegment: ((Transcription) -> Void)?
     private var onFailure: ((Error) -> Void)?
     private var onWarning: ((String) -> Void)?
+    /// 连接被关掉时的关闭码和原因（服务器主动关时能看到：1000 空闲、1011 心跳超时等）
+    private(set) var lastCloseInfo = ""
 
     /// queue 上的操作都走这里，避免几条线程同时改状态
     private func onQueue(_ block: @escaping (AsrSession) -> Void) {
@@ -114,11 +116,11 @@ final class AsrSession {
 
     func sendAudio(_ packet: Data) {
         onQueue { s in
-            // 正在切段：这几十毫秒的音频先丢掉，等 start 回来再收下一段
-            guard !s.flushing else { return }
+            // 正在切段（stop → final → start）时也照收：先攒着，等 start 发出去以后按顺序补发。
+            // 以前是直接丢，后端出字慢的时候下一句的开头就被掐掉了
             s.outgoing.append(packet)
-            // 最多攒 12 秒，再多的丢掉最旧的，别让延迟越滚越大
-            if s.outgoing.count > 600 { s.outgoing.removeFirst(s.outgoing.count - 600) }
+            // 最多攒 20 秒（500 毫秒一包，40 包），再多的丢掉最旧的，别让延迟越滚越大
+            if s.outgoing.count > 40 { s.outgoing.removeFirst(s.outgoing.count - 40) }
         }
     }
 
@@ -145,8 +147,9 @@ final class AsrSession {
             s.drainTimer?.cancel()
             while !s.outgoing.isEmpty { s.sendRaw(.data(s.outgoing.removeFirst())) }
             s.sendRaw(.string(#"{"type":"stop"}"#))
-            // 后端没有录音时不会发 final；兜底自己恢复
-            s.arm(1.5, "切段") { $0.finishFlush() }
+            // 后端没有录音时不会回 final（也不会回 turn_end）；兜底自己恢复。
+            // 0.9 秒：后端出字一般 0.5～1 秒，等太久会白白漏掉后面的半句话
+            s.arm(0.9, "切段") { $0.finishFlush() }
         }
     }
 
@@ -362,6 +365,13 @@ final class AsrSession {
         finished = true
         flushing = false
         stopTimers()
+        // 关之前先把关闭码记下来：是服务器主动关（1000 空闲 / 1011 心跳超时…）还是网络直接断，日志里要看得出
+        if let task = task {
+            let reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            lastCloseInfo = "关闭码 \(task.closeCode.rawValue)" + (reason.isEmpty ? "" : "（\(reason)）")
+        } else {
+            lastCloseInfo = "连接直接断开（没有关闭帧）"
+        }
         close()
         if continuous {
             continuous = false
@@ -505,6 +515,16 @@ final class Backend {
             }
             done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
         }.resume()
+    }
+
+    /// 预热：翻译模型和合成引擎第一次干活要现场准备（合成首句约 10 秒）。
+    /// 趁人还没开口各发一个极小的请求，结果不要，第一句真用时就不用等冷启动
+    func warmUp(target: String, voice: String, rate: Int) {
+        translate(text: "你好", source: "zh", targets: [target], terms: false) { _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self else { return }
+            self.tts(text: ".", lang: target, voice: voice, rate: rate, terms: false, timeout: 30) { _ in }
+        }
     }
 
     /// 后端有哪些日志能读（只读）

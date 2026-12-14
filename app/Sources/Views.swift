@@ -1672,6 +1672,7 @@ final class MicController: UIViewController {
     private let boostSwitch = UISwitch()
     private let denoiseSwitch = UISwitch()
     private let btMicSwitch = UISwitch()
+    private let upload8kSwitch = UISwitch()
     private var volumeObservation: NSKeyValueObservation?
     private var routeObserver: NSObjectProtocol?
     private var picked: AVAudioSessionPortDescription?
@@ -1781,6 +1782,23 @@ final class MicController: UIViewController {
         }, for: .valueChanged)
         stack.addArrangedSubview(denoiseRow)
         stack.addArrangedSubview(makeLabel("只对 48k 麦克风生效；会多耗一点电。先开这个在车间试，下一句开始生效。", size: 13, color: .ykMuted))
+
+        let uploadRow = UIStackView()
+        uploadRow.axis = .horizontal
+        uploadRow.alignment = .center
+        uploadRow.spacing = 12
+        uploadRow.addArrangedSubview(makeLabel("上传省带宽（8 kHz）", size: 15, color: .ykFg))
+        uploadRow.addArrangedSubview(upload8kSwitch)
+        upload8kSwitch.isOn = Settings.shared.model.upload8k
+        upload8kSwitch.onTintColor = .ykAccent
+        upload8kSwitch.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            Settings.shared.model.upload8k = self.upload8kSwitch.isOn
+            Settings.shared.save()
+            Engine.shared.note(self.upload8kSwitch.isOn ? "上传省带宽：开（8 kHz）" : "上传省带宽：关（16 kHz）")
+        }, for: .valueChanged)
+        stack.addArrangedSubview(uploadRow)
+        stack.addArrangedSubview(makeLabel("服务器入口带宽小（约 25 KB/秒），16 kHz 音频传不过来会越说越堵。网络慢时打开：带宽减半、出字更快，识别会略受一点影响。下一句开始生效。", size: 13, color: .ykMuted))
 
         let soundButton = makeButton("放一声提示音", size: 17, weight: .medium, radius: 14, height: 48)
         soundButton.addAction(UIAction { _ in
@@ -2242,6 +2260,8 @@ final class SpeechController: UIViewController {
 
 final class DiagnosticsController: UIViewController {
     private let text = UITextView()
+    private var showingCrash = false
+    private var showingFile = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -2274,7 +2294,16 @@ final class DiagnosticsController: UIViewController {
         row2.axis = .horizontal
         row2.distribution = .fillEqually
         row2.spacing = 10
-        let buttons = UIStackView(arrangedSubviews: [row1, row2])
+        // 一屏看不完时的两个出口：落盘的完整日志、折叠起来的闪退记录
+        let fullLog = makeButton("完整日志（文件）", size: 15, weight: .medium, radius: 12, height: 42)
+        fullLog.addTarget(self, action: #selector(showFileLog), for: .touchUpInside)
+        let crashDetail = makeButton("闪退详情", size: 15, weight: .medium, radius: 12, height: 42)
+        crashDetail.addTarget(self, action: #selector(toggleCrash), for: .touchUpInside)
+        let row3 = UIStackView(arrangedSubviews: [fullLog, crashDetail])
+        row3.axis = .horizontal
+        row3.distribution = .fillEqually
+        row3.spacing = 10
+        let buttons = UIStackView(arrangedSubviews: [row1, row2, row3])
         buttons.axis = .vertical
         buttons.spacing = 8
         buttons.translatesAutoresizingMaskIntoConstraints = false
@@ -2293,30 +2322,62 @@ final class DiagnosticsController: UIViewController {
     }
 
     private func refresh() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let info = Bundle.main.infoDictionary
+        let version = (info?["CFBundleShortVersionString"] as? String ?? "?")
+            + "（build \(info?["CFBundleVersion"] as? String ?? "?")）"
         var lines: [String] = []
-        lines.append(contentsOf: [
-            "状态：\(Engine.shared.state.rawValue)",
-            "后端：\(Settings.shared.baseUrl)",
-            "麦克风：\(Capture.inputDescription())",
-            "",
-            "日志：",
-        ])
-        lines.append(contentsOf: Engine.shared.logs)
+        if showingFile {
+            lines.append("完整日志（文件里最后 400 行，最新在最下面）：")
+            lines.append(contentsOf: Engine.shared.persistedLogs().suffix(400))
+        } else {
+            lines.append(contentsOf: [
+                "版本：\(version)",
+                "状态：\(Engine.shared.state.rawValue)",
+                "后端：\(Settings.shared.baseUrl)",
+                "麦克风：\(Capture.inputDescription())",
+                "",
+                "日志（最新在最下面）：",
+            ])
+            lines.append(contentsOf: Engine.shared.logs)
 
-        // 闪退记录放最后，别挡着本次操作日志；取最后一段的开头（异常名/原因/顶部调用栈）
-        let crash = CrashLog.read()
-        if !crash.isEmpty {
-            let blocks = crash.components(separatedBy: "===== ")
-            let latest = blocks.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? crash
-            lines.append("")
-            lines.append("上次闪退（开头，关键在这里）：")
-            lines.append(String(latest.prefix(2600)))
-            if latest.count > 2600 {
-                lines.append("…（后面还有 \(latest.count - 2600) 字）")
+            // 闪退记录默认只留一行摘要，要看完整记录点“闪退详情”；别让一大段调用栈挡住操作日志
+            let crash = CrashLog.read()
+            if !crash.isEmpty {
+                let blocks = crash.components(separatedBy: "===== ")
+                let latest = blocks.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? crash
+                if showingCrash {
+                    lines.append("")
+                    lines.append("上次闪退（完整）：")
+                    lines.append(String(latest.prefix(6000)))
+                } else {
+                    let detail = latest.components(separatedBy: "\n")
+                        .filter { $0.hasPrefix("异常：") || $0.hasPrefix("原因：") }
+                        .joined(separator: "；")
+                    lines.append("")
+                    lines.append("上次闪退：" + String((detail.isEmpty ? String(latest.prefix(120)) : detail).prefix(160))
+                                 + "（点“闪退详情”看完整记录）")
+                }
             }
         }
         text.text = lines.joined(separator: "\n")
+        // 新日志在最后，打开就滚到底，第一眼看到的就是刚发生的
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let length = (self.text.text as NSString).length
+            if length > 0 { self.text.scrollRangeToVisible(NSRange(location: length - 1, length: 1)) }
+        }
+    }
+
+    @objc private func showFileLog() {
+        showingFile = true
+        showingCrash = false
+        refresh()
+    }
+
+    @objc private func toggleCrash() {
+        showingCrash = true
+        showingFile = false
+        refresh()
     }
 
     @objc private func copyAll() {
@@ -2330,6 +2391,8 @@ final class DiagnosticsController: UIViewController {
     }
 
     @objc private func showLocal() {
+        showingFile = false
+        showingCrash = false
         refresh()
     }
 

@@ -55,6 +55,8 @@ final class Settings {
         var denoiseMode = "off"
         // 是否允许蓝牙耳机/眼镜麦克风（HFP 通话通道）；默认关，避免抢占 A2DP 和媒体键
         var allowBluetoothMic = false
+        // 上传省带宽：8 kHz 代替 16 kHz（服务器入口带宽只有约 25 KB/秒，16k 音频要 32 KB/秒）；默认关
+        var upload8k = false
 
         init() {}
 
@@ -90,6 +92,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(Bool.self, forKey: .loudBoost) { loudBoost = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .denoiseMode) { denoiseMode = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .allowBluetoothMic) { allowBluetoothMic = v }
+            if let v = try c.decodeIfPresent(Bool.self, forKey: .upload8k) { upload8k = v }
         }
     }
 

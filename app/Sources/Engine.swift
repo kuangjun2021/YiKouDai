@@ -446,6 +446,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private func finishListening() {
         idleWork?.cancel()
         silenceWork?.cancel()
+        // 先把攒着不够一包的尾巴（最多半秒）交出去，再停麦，最后一个字不会卡在半包里
+        if let tail = Capture.shared.takePartialPacket() { asr?.sendAudio(tail) }
         Capture.shared.stop()
         guard heardSpeech else {
             // 一句都没听到，别去等 20 秒识别
@@ -772,6 +774,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     func clearLogs() {
         logs.removeAll()
+        Self.clearPersistedLogs()
         onLog?()
     }
 
@@ -849,9 +852,61 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     func note(_ line: String) { log(line) }
 
     private func log(_ line: String) {
-        logs.append("[\(Self.clock.string(from: Date()))] \(line)")
-        if logs.count > 80 { logs.removeFirst(logs.count - 80) }
+        let entry = "[\(Self.clock.string(from: Date()))] \(line)"
+        logs.append(entry)
+        if logs.count > 300 { logs.removeFirst(logs.count - 300) }
+        Self.persist(entry)
         onLog?()
+    }
+
+    // MARK: - 日志落盘
+
+    /// 诊断页一屏看不完、旧日志还会被挤掉，所以同时写文件（最多留约 400 KB，超了只留后面一半）
+    private static let diagFile: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("yikoudai-diag.log")
+    }()
+    private static let diagLock = NSLock()
+    private static var diagHandle: FileHandle?
+    private static var diagWrites = 0
+
+    private static func persist(_ entry: String) {
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        if diagHandle == nil {
+            if !FileManager.default.fileExists(atPath: diagFile.path) {
+                FileManager.default.createFile(atPath: diagFile.path, contents: nil)
+            }
+            diagHandle = try? FileHandle(forWritingTo: diagFile)
+        }
+        guard let handle = diagHandle, let data = (entry + "\n").data(using: .utf8) else { return }
+        _ = handle.seekToEndOfFile()
+        try? handle.write(contentsOf: data)
+        diagWrites += 1
+        if diagWrites % 300 == 0, let size = try? handle.offset(), size > 400_000,
+           let all = try? String(contentsOf: diagFile, encoding: .utf8) {
+            try? handle.close()
+            diagHandle = nil
+            try? String(all.suffix(200_000)).data(using: .utf8)?.write(to: diagFile, options: .atomic)
+        }
+    }
+
+    private static func clearPersistedLogs() {
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        try? diagHandle?.close()
+        diagHandle = nil
+        try? FileManager.default.removeItem(at: diagFile)
+    }
+
+    /// 落盘的完整日志（诊断页“完整日志”用）
+    func persistedLogs() -> [String] {
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        let all = (try? String(contentsOf: Self.diagFile, encoding: .utf8)) ?? ""
+        return all.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
     private static let clock: DateFormatter = {

@@ -1,6 +1,6 @@
 import AVFoundation
 
-/// 管音频会话和录音：把任何输入（蓝牙耳机、插线的无线麦）变成 16k 单声道、每 20 毫秒一包
+/// 管音频会话和录音：把任何输入（蓝牙耳机、插线的无线麦）变成 16k/8k 单声道、每 500 毫秒一包
 final class Capture {
     static let shared = Capture()
 
@@ -20,9 +20,23 @@ final class Capture {
     private var onPacket: ((Data) -> Void)?
     private var onLevel: ((Float) -> Void)?
     private var denoiser: RNNoiseDenoiser?
-    private let frameSamples = 320   // 16000Hz × 0.02 秒
+
+    /// 一包 500 毫秒。服务器入口带宽只有约 25 KB/秒，包越小每包的固定开销占比越大，
+    /// 以前 20 毫秒一包（每秒 50 包）服务器处理不过来，越说越堵
+    /// 一包多少样本
+    private var packetSamples: Int { 500 * Self.currentUploadRate() / 1000 }
+    /// 降到 8k 用的抽取器状态：最近 3 个 16k 样本 + 相位
+    private var dec1: Float = 0
+    private var dec2: Float = 0
+    private var dec3: Float = 0
+    private var decPhase = 0
 
     private init() {}
+
+    /// 上传采样率：默认 16k；开了“上传省带宽”就降到 8k（带宽减半，识别会略受影响）
+    static func currentUploadRate() -> Int {
+        Settings.shared.model.upload8k ? 8000 : 16000
+    }
 
     // MARK: - 音频会话
 
@@ -264,6 +278,8 @@ final class Capture {
             pending.removeAll()
             frame.removeAll()
             pos = 0
+            dec1 = 0; dec2 = 0; dec3 = 0
+            decPhase = 0
             self.onPacket = onPacket
             self.onLevel = onLevel
             refreshDenoiserLocked()
@@ -281,7 +297,17 @@ final class Capture {
         } else {
             denoiseText = "RNNoise 初始化失败"
         }
-        Engine.shared.note("麦克风采样率 \(rate) Hz；\(denoiseText)")
+        Engine.shared.note("麦克风采样率 \(rate) Hz；上传 \(Self.currentUploadRate() / 1000)k，每包 500 毫秒；\(denoiseText)")
+    }
+
+    /// 把攒着不够一包的尾巴（最多半秒）交出来。说完那一刻调用，最后一个字才不会卡在半包里
+    func takePartialPacket() -> Data? {
+        queue.sync { () -> Data? in
+            guard active, !frame.isEmpty else { return nil }
+            let chunk = frame
+            frame.removeAll(keepingCapacity: true)
+            return Self.makePacket(chunk)
+        }
     }
 
     /// 设置页一改开关就重建，不用等下一句
@@ -329,38 +355,60 @@ final class Capture {
             guard let self = self, self.active else { return }
             let processed = self.denoiser?.process(mono) ?? mono
             guard !processed.isEmpty else { return }
-            var sum: Float = 0
-            for v in processed {
-                sum += v * v
+            // 电平按 20 毫秒一小块算：本地断句要细；蓝牙 16k 输入时一次回调就是 128 毫秒，太粗
+            let step = max(1, Int(self.inRate * 0.02))
+            var start = 0
+            while start < processed.count {
+                let end = min(processed.count, start + step)
+                var sum: Float = 0
+                for k in start..<end {
+                    sum += processed[k] * processed[k]
+                }
+                self.onLevel?((sum / Float(end - start)).squareRoot())
+                start = end
             }
-            let level = (sum / Float(processed.count)).squareRoot()
-            self.onLevel?(level)
-            self.frame.append(contentsOf: self.resample(processed))
-            while self.frame.count >= self.frameSamples {
-                let chunk = Array(self.frame[0..<self.frameSamples])
-                self.frame.removeFirst(self.frameSamples)
+            self.frame.append(contentsOf: self.toUpload(self.resampleTo16k(processed)))
+            let size = self.packetSamples
+            while self.frame.count >= size {
+                let chunk = Array(self.frame[0..<size])
+                self.frame.removeFirst(size)
                 self.onPacket?(Self.makePacket(chunk))
             }
         }
     }
 
-    /// 线性插值重采样到 16k，输出 16 位小端整数
-    private func resample(_ input: [Float]) -> [Int16] {
+    /// 线性插值重采样到 16k 浮点
+    private func resampleTo16k(_ input: [Float]) -> [Float] {
         pending.append(contentsOf: input)
-        var out: [Int16] = []
+        var out: [Float] = []
         let ratio = inRate / 16000.0
         guard ratio > 0 else { return out }
         while Int(pos) + 1 < pending.count {
             let i0 = Int(pos)
             let frac = pos - Double(i0)
-            let v = pending[i0] * Float(1.0 - frac) + pending[i0 + 1] * Float(frac)
-            out.append(Self.toInt16(v))
+            out.append(pending[i0] * Float(1.0 - frac) + pending[i0 + 1] * Float(frac))
             pos += ratio
         }
         let drop = Int(pos)
         if drop > 0 && drop <= pending.count {
             pending.removeFirst(drop)
             pos -= Double(drop)
+        }
+        return out
+    }
+
+    /// 16k 浮点 → 上传样本。没开“省带宽”直接转 16 位整数；开了就 4 抽头低通后隔一取一降到 8k
+    private func toUpload(_ x: [Float]) -> [Int16] {
+        guard Settings.shared.model.upload8k else { return x.map(Self.toInt16) }
+        var out = [Int16]()
+        out.reserveCapacity(x.count / 2 + 1)
+        for v in x {
+            let y = (dec1 + 3 * dec2 + 3 * dec3 + v) / 8
+            dec1 = dec2
+            dec2 = dec3
+            dec3 = v
+            if decPhase == 0 { out.append(Self.toInt16(y)) }
+            decPhase ^= 1
         }
         return out
     }
@@ -372,7 +420,7 @@ final class Capture {
     /// 后端要的包：4 字节小端的说明长度 + JSON 说明 + 音频
     static func makePacket(_ samples: [Int16]) -> Data {
         let meta: [String: Any] = [
-            "sampleRate": 16000,
+            "sampleRate": currentUploadRate(),
             "channels": 1,
             "format": "pcm_s16le",
             "frames": samples.count,
