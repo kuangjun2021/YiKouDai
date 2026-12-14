@@ -2323,8 +2323,9 @@ final class DiagnosticsController: UIViewController {
 
     private func refresh() {
         let info = Bundle.main.infoDictionary
-        let version = (info?["CFBundleShortVersionString"] as? String ?? "?")
-            + "（build \(info?["CFBundleVersion"] as? String ?? "?")）"
+        let shortVersion = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let buildNumber = info?["CFBundleVersion"] as? String ?? "?"
+        let version = shortVersion + "（build " + buildNumber + "）"
         var lines: [String] = []
         if showingFile {
             lines.append("完整日志（文件里最后 400 行，最新在最下面）：")

@@ -903,8 +903,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 落盘的完整日志（诊断页“完整日志”用）
     func persistedLogs() -> [String] {
-        diagLock.lock()
-        defer { diagLock.unlock() }
+        Self.diagLock.lock()
+        defer { Self.diagLock.unlock() }
         let all = (try? String(contentsOf: Self.diagFile, encoding: .utf8)) ?? ""
         return all.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
