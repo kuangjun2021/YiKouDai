@@ -80,13 +80,15 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     /// 手机本地断句 + 上传闸门
     private let localVad = LocalVad()
 
-    /// 开口前攒着没发的包（500 毫秒一包，最多留 1 秒）：一开口先补发，第一个字不丢
+    /// 开口前攒着没发的包（100 毫秒一包，最多留 1 秒）：一开口先补发，第一个字不丢
     private var unsent: [Data] = []
     /// 翻译/朗读那几秒又说完的句子，先排着，回到监听再按顺序处理，不丢话
     private var deferred: [Transcription] = []
     /// 打点：本段开口、发出切段的时刻
     private var speechStartedAt: Double = 0
     private var flushSentAt: Double = 0
+    /// 轻响作废之后的一小会儿：后端可能已经把那段送去识别了，回来的结果不要
+    private var ignoreSegmentsUntil: Double = 0
 
     private override init() { super.init() }
 
@@ -302,10 +304,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 guard let self = self, let s = s, self.session === s, self.listening else { return }
                 let wasReconnecting = self.reconnectAttempts > 0
                 self.reconnectAttempts = 0
-                if self.notice == "识别服务断开，重连中" {
-                    self.notice = ""
-                    self.onNotice?()
-                }
+                self.notice = ""
+                self.onNotice?()
                 self.log(wasReconnecting ? "连续识别已重连就绪" : "连续识别已就绪")
                 // 重连那几秒要是已经有人开口：现在连上了，把攒着的补发上去
                 if self.localVad.speaking { self.beginUpload() }
@@ -318,6 +318,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             DispatchQueue.main.async { self?.handleWarning(message) }
         })
         log(isReconnect ? "连续识别重连中…" : "连续识别连接中…")
+        notice = "连接识别服务中…"
+        onNotice?()
         startKeepAlive()
     }
 
@@ -329,7 +331,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, gen == self.keepAliveGen, self.listening else { return }
             if !self.uploading, self.session != nil {
-                let zeros = [Int16](repeating: 0, count: 500 * Capture.currentUploadRate() / 1000)
+                let zeros = [Int16](repeating: 0, count: 100 * Capture.currentUploadRate() / 1000)
                 self.session?.sendAudio(Capture.makePacket(zeros))
             }
             self.startKeepAlive()
@@ -342,9 +344,16 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         reconnectWork?.cancel()
         guard listening, session == nil, state != .paused, state != .ready else { return }
         reconnectAttempts += 1
-        // 首次断线 0.5 秒秒回；连续失败逐步退避到 1.5s / 3s，避免断网狂刷
-        let delay: TimeInterval = reconnectAttempts == 1 ? 0.5 : (reconnectAttempts == 2 ? 1.5 : 3.0)
-        log(String(format: "%.1f 秒后自动重连（第 %d 次）", delay, reconnectAttempts))
+        // 头几次几乎立刻重连（走代理时握手偶尔会失败一下），连续失败再逐步放慢到 3 秒
+        var delay: TimeInterval = 3.0
+        switch reconnectAttempts {
+        case 1: delay = 0.3
+        case 2: delay = 0.5
+        case 3: delay = 1.0
+        case 4: delay = 1.5
+        default: break
+        }
+        log(String(format: "%.1f 秒后自动重连（第 %ld 次）", delay, reconnectAttempts))
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.listening, self.session == nil else { return }
             self.openSession()
@@ -361,6 +370,10 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let language = transcription.language.lowercased()
         guard !text.isEmpty, ["zh", "en", "ms"].contains(language) else { return }
+        if Date().timeIntervalSince1970 < ignoreSegmentsUntil || AsrSession.isFillerOnly(text) {
+            log("忽略这一段（轻响）：\(text)")
+            return
+        }
         guard state == .listening || state == .recognizing else {
             // 正在翻译/朗读：这句先排着，等回到监听再处理，别丢
             if deferred.count < 6 { deferred.append(transcription) }
@@ -451,7 +464,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 翻译 / 朗读
 
-    private func translate(_ turn: Turn) {
+    private func translate(_ turn: Turn, attempt: Int = 1) {
         let terms = Settings.shared.model.termsEnabled
         let started = Date().timeIntervalSince1970
         Backend.shared.translate(text: turn.text, source: turn.source,
@@ -460,6 +473,15 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 guard let self = self, self.listening, self.current === turn else { return }
                 switch result {
                 case .failure(let error):
+                    // 网络抖一下（握手失败、连接被丢）就隔半秒再试一次；服务器明确报错的不重试
+                    if attempt == 1, Self.isNetworkGlitch(error) {
+                        self.log("翻译没要回来（\(error.localizedDescription)），再试一次")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                            guard let self = self, self.listening, self.current === turn else { return }
+                            self.translate(turn, attempt: 2)
+                        }
+                        return
+                    }
                     self.notice = "翻译失败：\(error.localizedDescription)"
                     self.onNotice?()
                     self.restore(.listening)
@@ -478,30 +500,53 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                     turn.translation = text
                     self.onTurnsChange?()
                     // 译文先上屏，声音紧跟着合成；合成好直接播，失败就回监听不卡流程
-                    let ttsStarted = Date().timeIntervalSince1970
-                    Backend.shared.tts(text: text, lang: turn.target,
-                                       voice: AutoEngine.voice(for: turn.target),
-                                       rate: AutoEngine.rate(for: turn.target),
-                                       terms: terms, timeout: 45) { [weak self] ttsResult in
-                        DispatchQueue.main.async {
-                            guard let self = self, self.listening, self.current === turn else { return }
-                            switch ttsResult {
-                            case .failure(let error):
-                                self.log("朗读失败 \(error.localizedDescription)，直接回监听")
-                                self.notice = ""
-                                self.onNotice?()
-                                self.restore(.listening)
-                                self.resetIdle()
-                            case .success(let speech):
-                                self.log(String(format: "声音合成 %.1f 秒，开始播放", Date().timeIntervalSince1970 - ttsStarted))
-                                turn.audio = speech.data
-                                self.onTurnsChange?()
-                                self.play(speech.data, restore: .listening)
-                            }
-                        }
-                    }
+                    self.requestSpeech(turn, text: text, terms: terms, started: Date().timeIntervalSince1970, attempt: 1)
                 }
             }
+        }
+    }
+
+    private func requestSpeech(_ turn: Turn, text: String, terms: Bool, started: Double, attempt: Int) {
+        Backend.shared.tts(text: text, lang: turn.target,
+                           voice: AutoEngine.voice(for: turn.target),
+                           rate: AutoEngine.rate(for: turn.target),
+                           terms: terms, timeout: 45) { [weak self] ttsResult in
+            DispatchQueue.main.async {
+                guard let self = self, self.listening, self.current === turn else { return }
+                switch ttsResult {
+                case .failure(let error):
+                    if attempt == 1, Self.isNetworkGlitch(error) {
+                        self.log("声音没要回来（\(error.localizedDescription)），再试一次")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                            guard let self = self, self.listening, self.current === turn else { return }
+                            self.requestSpeech(turn, text: text, terms: terms, started: started, attempt: 2)
+                        }
+                        return
+                    }
+                    self.log("朗读失败 \(error.localizedDescription)，直接回监听")
+                    self.notice = ""
+                    self.onNotice?()
+                    self.restore(.listening)
+                    self.resetIdle()
+                case .success(let speech):
+                    self.log(String(format: "声音合成 %.1f 秒，开始播放", Date().timeIntervalSince1970 - started))
+                    turn.audio = speech.data
+                    self.onTurnsChange?()
+                    self.play(speech.data, restore: .listening)
+                }
+            }
+        }
+    }
+
+    /// 网络抖一下的错误：握手失败、连接被丢、连不上、超时。隔半秒重试一次通常就好了
+    private static func isNetworkGlitch(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .secureConnectionFailed, .networkConnectionLost, .cannotConnectToHost, .timedOut,
+             .notConnectedToInternet, .dnsLookupFailed, .cannotFindHost:
+            return true
+        default:
+            return false
         }
     }
 
@@ -629,7 +674,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         } else {
             // 没人说话：只留着最近 1 秒当预卷，不占带宽
             unsent.append(data)
-            if unsent.count > 2 { unsent.removeFirst(unsent.count - 2) }
+            if unsent.count > 10 { unsent.removeFirst(unsent.count - 10) }
         }
     }
 
@@ -648,21 +693,29 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                    localVad.lastLevel, localVad.noiseFloor, preRoll.count))
     }
 
-    /// 本地判到“说完了”：把不够一包的尾巴交出去，再让后端立刻出这一段
+    /// 本地判到“说完了”：够响的一段让后端立刻出字；只是轻响的一段直接作废，不去识别
     private func flushLocalSpeech() {
         guard listening, uploading else { return }
         uploading = false
+        let wasWeak = localVad.segmentIsWeak
+        let peak = localVad.segPeak
         localVad.markFlushed()
         // 隔一拍再切：让已经排队的那一包先发出去，尾巴才不会插到它前面
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.listening else { return }
             let sentAt = Date().timeIntervalSince1970
             if let session = self.session {
+                if wasWeak {
+                    session.cancelContinuous()
+                    self.ignoreSegmentsUntil = sentAt + 1.5
+                    self.log(String(format: "轻响了一下（峰值 %.3f），这段不要", peak))
+                    return
+                }
                 if let tail = Capture.shared.takePartialPacket() { session.sendAudio(tail) }
                 session.flushContinuous()
+                self.flushSentAt = sentAt
+                self.log(String(format: "说完（这段 %.1f 秒，峰值 %.3f），切段", sentAt - self.speechStartedAt, peak))
             }
-            self.flushSentAt = sentAt
-            self.log(String(format: "说完（这段 %.1f 秒），切段", sentAt - self.speechStartedAt))
         }
     }
 
@@ -708,7 +761,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 }
 
 /// 手机本地断句 + 上传闸门：只看能量，按 20 毫秒一块判断“开口 / 说完了”。
-/// 阈值跟着环境底噪走（底噪 × 1.35 算开口），绝对下限压得很低，蓝牙眼镜这种小音量麦也能触发；
+/// 阈值跟着环境底噪走（底噪 × 4 算开口，下限 0.012），按实测的 E13 电平定的；峰值不到开口门限 1.8 倍的段当轻响作废；
 /// 连说超过 12 秒不停，多半是持续的机器噪声：照切不误，并把底噪抬到这段的平均水平，免得一直误触发。
 private final class LocalVad {
     enum Event { case started, ended }
@@ -733,8 +786,12 @@ private final class LocalVad {
     private let endSilence: TimeInterval = 0.6
     private let maxSpeech: TimeInterval = 12.0
 
-    private var startThreshold: Float { max(0.005, noiseFloor * 1.35 + 0.002) }
-    private var endThreshold: Float { max(0.004, noiseFloor * 1.15 + 0.0015) }
+    // 实测 E13：底噪 0.002～0.003，正常说话 0.07；以前下限压到 0.005，一点轻响（0.008）就误触发
+    var startThreshold: Float { max(0.012, noiseFloor * 4 + 0.004) }
+    private var endThreshold: Float { max(0.008, noiseFloor * 2 + 0.003) }
+    /// 这一段够不够响：峰值不到开口门限的 1.8 倍，就算轻响
+    var segmentIsWeak: Bool { segPeak < startThreshold * 1.8 }
+    private(set) var segPeak: Float = 0
 
     func reset(now: TimeInterval = Date().timeIntervalSince1970) {
         noiseFloor = 0.01
@@ -748,6 +805,7 @@ private final class LocalVad {
         ignoreUntil = 0
         segSum = 0
         segCount = 0
+        segPeak = 0
     }
 
     /// 后端已经切出一段：本地状态归零，别在同一段上补第二刀
@@ -784,6 +842,7 @@ private final class LocalVad {
                     lastSpeechAt = now
                     segSum = 0
                     segCount = 0
+                    segPeak = level
                     return .started
                 }
             } else {
@@ -796,6 +855,7 @@ private final class LocalVad {
 
         segSum += level
         segCount += 1
+        if level > segPeak { segPeak = level }
         if level >= endThreshold { lastSpeechAt = now }
         let speechAge = now - speechStartedAt
         guard speechAge >= minSpeech else { return nil }

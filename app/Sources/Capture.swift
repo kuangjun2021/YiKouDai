@@ -21,10 +21,10 @@ final class Capture {
     private var onLevel: ((Float) -> Void)?
     private var denoiser: RNNoiseDenoiser?
 
-    /// 一包 500 毫秒。服务器入口带宽只有约 25 KB/秒，包越小每包的固定开销占比越大，
-    /// 以前 20 毫秒一包（每秒 50 包）服务器处理不过来，越说越堵
-    /// 一包多少样本
-    private var packetSamples: Int { 500 * Self.currentUploadRate() / 1000 }
+    /// 一包 100 毫秒。后端的断句是按“喂进去的一整块”判断有没有人说话的：
+    /// 实测同一句 8 秒语音，20 和 100 毫秒一包识别完整，200 和 500 毫秒一包开头几个字会被吃掉
+    /// （0.5.40 用过 500 毫秒，手动模式整句只剩“嗯。”）。别再改大。
+    private var packetSamples: Int { 100 * Self.currentUploadRate() / 1000 }
     /// 降到 8k 用的抽取器状态：最近 3 个 16k 样本 + 相位
     private var dec1: Float = 0
     private var dec2: Float = 0
@@ -297,7 +297,7 @@ final class Capture {
         } else {
             denoiseText = "RNNoise 初始化失败"
         }
-        Engine.shared.note("麦克风采样率 \(rate) Hz；上传 \(Self.currentUploadRate() / 1000)k，每包 500 毫秒；\(denoiseText)")
+        Engine.shared.note("麦克风采样率 \(rate) Hz；上传 \(Self.currentUploadRate() / 1000)k，每包 100 毫秒；\(denoiseText)")
     }
 
     /// 把攒着不够一包的尾巴（最多半秒）交出来。说完那一刻调用，最后一个字才不会卡在半包里

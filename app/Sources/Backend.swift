@@ -119,8 +119,8 @@ final class AsrSession {
             // 正在切段（stop → final → start）时也照收：先攒着，等 start 发出去以后按顺序补发。
             // 以前是直接丢，后端出字慢的时候下一句的开头就被掐掉了
             s.outgoing.append(packet)
-            // 最多攒 20 秒（500 毫秒一包，40 包），再多的丢掉最旧的，别让延迟越滚越大
-            if s.outgoing.count > 40 { s.outgoing.removeFirst(s.outgoing.count - 40) }
+            // 最多攒 15 秒（100 毫秒一包，150 包），再多的丢掉最旧的，别让延迟越滚越大
+            if s.outgoing.count > 150 { s.outgoing.removeFirst(s.outgoing.count - 150) }
         }
     }
 
@@ -147,7 +147,7 @@ final class AsrSession {
             s.drainTimer?.cancel()
             while !s.outgoing.isEmpty { s.sendRaw(.data(s.outgoing.removeFirst())) }
             s.sendRaw(.string(#"{"type":"stop"}"#))
-            // 后端没有录音时不会回 final（也不会回 turn_end）；兜底自己恢复。
+            // 后端没有录音时会回 turn_end；万一没等到，兜底自己恢复。
             // 0.9 秒：后端出字一般 0.5～1 秒，等太久会白白漏掉后面的半句话
             s.arm(0.9, "切段") { $0.finishFlush() }
         }
@@ -161,17 +161,28 @@ final class AsrSession {
         startDrain()
     }
 
+    /// 这一段不要了（只是响了一声）：让后端把当前这段录音丢掉、不做识别，连接照常用
+    func cancelContinuous() {
+        onQueue { s in
+            guard s.continuous, !s.finished else { return }
+            s.sendRaw(.string(#"{"type":"cancel"}"#))
+        }
+    }
+
+    /// 只有一个语气词（嗯/啊/哦…）的结果：多半是开头一声轻响被识别出来了，不当成内容
+    static func isFillerOnly(_ text: String) -> Bool {
+        let compact = text.replacingOccurrences(of: "[\\s\\p{P}\\p{S}]", with: "", options: .regularExpression)
+        return compact.count == 1 && "嗯啊哦呃唉呀哈噢唔哎嘿".contains(compact)
+    }
+
     private func flushAndStop() {
         drainTimer?.cancel()
         while !outgoing.isEmpty { sendRaw(.data(outgoing.removeFirst())) }
         sendRaw(.string(#"{"type":"stop"}"#))
-        // 后端已经不在录音（上一段已终稿），再等也不会有 final，直接交卷
-        if !segments.isEmpty && serverState != "recording" {
-            complete()
-            return
-        }
-        // 最后一段还在识别里：有底子等 3 秒，一句都没有就等 20 秒
-        let wait: Double = segments.isEmpty ? 20 : 3
+        // 后端：还有录音就回 final，什么都没有就回 turn_end。等它回话为准，最多 6 秒
+        // （一句都没收到过就等 20 秒）。不能看“服务器当前状态”提前交卷——那个状态比音频慢半拍，
+        // 网络一抖就会把还在路上的半句话丢掉，只剩开头的一声“嗯。”
+        let wait: Double = segments.isEmpty ? 20 : 6
         arm(wait, "识别") { $0.complete() }
     }
 
@@ -248,7 +259,9 @@ final class AsrSession {
                 if flushing { finishFlush() }
                 return
             }
-            if !text.isEmpty {
+            // 还没按结束就先收到一个语气词（嗯/啊…）：多半是开头一声轻响，不算内容；
+            // 按结束以后收到的一律算最后一段
+            if !text.isEmpty, stopping || !Self.isFillerOnly(text) {
                 segments.append((text: text, language: language, probability: probability))
             }
             // 用户已经按结束了：这就是最后一段，交卷
