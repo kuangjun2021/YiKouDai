@@ -69,7 +69,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     /// 点过“退出”以后就是停止状态：不占音频、不响应按键
     private(set) var isDormant = false
     /// 人在自动模式页时手动引擎整体让位：媒体键不唤醒手动，转给自动模式处理
-    private(set) var suspendedForAuto = false
+    var suspendedForAuto = false
     /// 自动模式把“播放/暂停”接过去了；置 nil 表示手动引擎自己处理
     var autoMediaKeyHandler: ((String) -> Void)?
 
