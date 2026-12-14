@@ -2299,7 +2299,6 @@ final class DiagnosticsController: UIViewController {
             "状态：\(Engine.shared.state.rawValue)",
             "后端：\(Settings.shared.baseUrl)",
             "麦克风：\(Capture.inputDescription())",
-            "可选的麦克风：" + Capture.inputOptions().map { $0.portName }.joined(separator: "、"),
             "",
             "日志：",
         ])

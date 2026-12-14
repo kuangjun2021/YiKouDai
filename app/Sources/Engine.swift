@@ -68,6 +68,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var started = false
     /// 点过“退出”以后就是停止状态：不占音频、不响应按键
     private(set) var isDormant = false
+    /// 人在自动模式页时手动引擎整体让位：媒体键不唤醒手动，转给自动模式处理
+    private(set) var suspendedForAuto = false
+    /// 自动模式把“播放/暂停”接过去了；置 nil 表示手动引擎自己处理
+    var autoMediaKeyHandler: ((String) -> Void)?
 
     private override init() { super.init() }
 
@@ -113,10 +117,15 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
-            // 插拔麦/蓝牙切换会连着来几条通知，合一次处理；按新格式重装 tap
+            // 插拔麦/蓝牙切换会连着来几条通知，合一次处理；按新格式重装 tap。
+            // 手动休眠时也要处理：自动模式正开着录音，蓝牙 HFP 握手完成切路由后必须重装，
+            // 否则自动模式一直拿着切换前的旧路由（iPhone 麦）录。
+            let autoRunning = self.autoMediaKeyHandler != nil && self.suspendedForAuto
+            guard !self.isDormant || autoRunning else { return }
             self.routeWork?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                guard let self = self, !self.isDormant else { return }
+                guard let self = self else { return }
+                guard !self.isDormant || (self.suspendedForAuto && self.autoMediaKeyHandler != nil) else { return }
                 Capture.shared.restartEngine()
                 self.log("音频设备变了：" + Capture.inputDescription())
             }
@@ -221,6 +230,12 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             calibrationHandler?(commandID)
             return
         }
+        // 自动模式页在前台：媒体键绝不唤醒手动引擎，整个转给自动模式
+        if suspendedForAuto {
+            log("耳机键：\(name)（转给自动模式）")
+            autoMediaKeyHandler?(commandID)
+            return
+        }
         let model = Settings.shared.model
         let gesture: Gesture
         if commandID == model.commandForDouble {
@@ -266,6 +281,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     // MARK: - 按键
 
     func keyPressed(_ key: Key) {
+        // 自动模式页在前台：手动引擎完全让位，键给自动模式
+        if suspendedForAuto {
+            autoMediaKeyHandler?(key == .me ? "playPause" : "next")
+            return
+        }
         if isDormant {
             // 按了就自动开启，别让人再去找“开启”按钮
             wake()

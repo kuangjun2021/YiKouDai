@@ -135,7 +135,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         }
         openSession()
         resetIdle()
-        log("自动模式开始，中文→\(Engine.langName(targetLang))")
+        log("自动模式开始，中文→\(Engine.langName(targetLang))；麦克风：" + Capture.inputDescription())
+        let status = Capture.shared.inputStatus()
+        log("录入采样率 \(Int(status.rate)) Hz（E13 蓝牙麦应为 16000）")
     }
 
     func stop() {
@@ -190,7 +192,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onNotice?()
         openSession()
         resetIdle()
-        log("自动模式继续")
+        log("自动模式继续；麦克风：" + Capture.inputDescription())
     }
 
     private func cleanup() {

@@ -155,6 +155,14 @@ final class Capture {
         guard hot else { return }
         let wasActive = active
         stopEngine()
+        // 采样率可能变（蓝牙 16k ↔ 内置 48k）：清掉旧格式的重采样残留，降噪器按新采样率重建
+        queue.sync {
+            pending.removeAll()
+            frame.removeAll()
+            pos = 0
+            inRate = 16000
+            refreshDenoiserLocked()
+        }
         do {
             try beginEngine()
             active = wasActive
@@ -180,6 +188,7 @@ final class Capture {
         }
         inRate = Double(format.sampleRate)
         inChannels = format.channelCount
+        queue.sync { refreshDenoiserLocked() }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
             self?.handle(buffer)
         }

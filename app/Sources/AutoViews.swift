@@ -243,7 +243,26 @@ final class AutoController: UIViewController {
         AutoEngine.shared.onNotice = { [weak self] in self?.render() }
         AutoEngine.shared.onLevel = { [weak self] level in self?.showLevel(level) }
         AutoEngine.shared.prepare()
+        // 自动页在前台：手动引擎让位，耳机媒体键转给自动模式（开始/暂停），不再误唤醒手动
+        Engine.shared.suspendedForAuto = true
+        Engine.shared.autoMediaKeyHandler = { [weak self] commandID in
+            self?.handleAutoMediaKey(commandID)
+        }
         render()
+    }
+
+    /// 耳机媒体键在自动页的语义：待开始/已暂停 → 开始/继续；监听中 → 暂停
+    private func handleAutoMediaKey(_ commandID: String) {
+        switch AutoEngine.shared.state {
+        case .ready:
+            if commandID == "playPause" || commandID == "play" { AutoEngine.shared.start() }
+        case .paused:
+            if commandID == "playPause" || commandID == "play" { AutoEngine.shared.resume() }
+        case .listening, .recognizing, .translating:
+            if commandID == "playPause" || commandID == "pause" { AutoEngine.shared.pause() }
+        case .speaking:
+            AutoEngine.shared.togglePlayback()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -256,6 +275,8 @@ final class AutoController: UIViewController {
         super.viewWillDisappear(animated)
         navigationController?.setNavigationBarHidden(false, animated: animated)
         if isMovingFromParent {
+            Engine.shared.suspendedForAuto = false
+            Engine.shared.autoMediaKeyHandler = nil
             AutoEngine.shared.stop()
         }
     }
