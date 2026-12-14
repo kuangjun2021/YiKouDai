@@ -56,6 +56,8 @@ final class AsrSession {
     private var onWarning: ((String) -> Void)?
     /// 连接被关掉时的关闭码和原因（服务器主动关时能看到：1000 空闲、1011 心跳超时等）
     private(set) var lastCloseInfo = ""
+    /// 一句一次会话的模式下，连接阶段已经连了几次（握手失败会自动再连）
+    private var connectAttempts = 0
 
     /// queue 上的操作都走这里，避免几条线程同时改状态
     private func onQueue(_ block: @escaping (AsrSession) -> Void) {
@@ -92,6 +94,12 @@ final class AsrSession {
     }
 
     private func connect() {
+        queue.sync { self.connectLocked() }
+    }
+
+    private func connectLocked() {
+        // 排队的重连可能在这句已经取消/交卷之后才轮到：那就别再开新连接
+        guard !finished else { return }
         let settings = Settings.shared
         var base = settings.baseUrl
         if base.hasPrefix("https://") { base = "wss://" + String(base.dropFirst(8)) }
@@ -104,7 +112,8 @@ final class AsrSession {
             fail(BackendError.badURL)
             return
         }
-        queue.sync {
+        connectAttempts += 1
+        do {
             let t = URLSession.shared.webSocketTask(with: url)
             task = t
             t.resume()
@@ -373,8 +382,38 @@ final class AsrSession {
         callback?(.success(result))
     }
 
+    /// 网络抖一下的错误：握手失败、连接被丢、连不上、超时、socket 被系统关掉。隔一下重试通常就好了
+    static func isNetworkGlitch(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .secureConnectionFailed, .networkConnectionLost, .cannotConnectToHost, .timedOut,
+                 .notConnectedToInternet, .dnsLookupFailed, .cannotFindHost:
+                return true
+            default:
+                return false
+            }
+        }
+        let ns = error as NSError
+        // POSIX：57 socket 没连上、54 连接被重置、32 管道断、60/61 超时、64 主机不可达、65 没路由、101–104 网络断了/拒绝/复位
+        if ns.domain == NSPOSIXErrorDomain {
+            switch ns.code {
+            case 32, 54, 57, 60, 61, 64, 65, 101, 102, 103, 104: return true
+            default: return false
+            }
+        }
+        return false
+    }
+
     private func fail(_ error: Error) {
         guard !finished else { return }
+        // 一句一次会话（手动模式）还没连上就断了（走代理时握手经常失败一下）：隔 0.3/0.6 秒再连，最多 3 次，不报失败
+        if !continuous, !ready, connectAttempts < 3, Self.isNetworkGlitch(error) {
+            stopTimers()
+            close()
+            let delay = Double(connectAttempts) * 0.3
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.connectLocked() }
+            return
+        }
         finished = true
         flushing = false
         stopTimers()
@@ -505,29 +544,88 @@ final class Backend {
             "terms": terms,
         ]
         let started = Date()
-        var request = authorizedRequest("/v1/tts", method: "POST", body: body, timeout: timeout)
-        // 朗读响应有几十 KB，走代理时复用连接容易卡；单独一条连接，要完就关
-        request?.setValue("close", forHTTPHeaderField: "Connection")
-        guard let finalRequest = request else {
+        guard let baseRequest = authorizedRequest("/v1/tts", method: "POST", body: body, timeout: timeout) else {
             done(.failure(BackendError.notConfigured))
             return
         }
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout + 5
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: config)
-        session.dataTask(with: finalRequest) { data, response, error in
-            session.finishTasksAndInvalidate()
-            if let error = error { done(.failure(error)); return }
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard let data = data else { done(.failure(BackendError.empty)); return }
-            guard (200..<300).contains(code) else {
-                done(.failure(BackendError.http(code, String(data: data, encoding: .utf8) ?? "")))
-                return
+        // 第一回走复用连接：省掉每次新建加密连接的 0.1–0.8 秒，也少一次握手失败的机会。
+        // 老问题是“走代理时复用连接偶尔卡住不动”，所以派一个看门狗：10 秒还没回来，就改用一条全新的连接再要一次
+        ttsAttempt(baseRequest, timeout: timeout, fresh: false) { [weak self] outcome in
+            guard let self = self else { return }
+            switch outcome {
+            case .ok(let data):
+                done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
+            case .failed(let error):
+                done(.failure(error))
+            case .stalled:
+                var freshRequest = baseRequest
+                freshRequest.setValue("close", forHTTPHeaderField: "Connection")
+                self.ttsAttempt(freshRequest, timeout: timeout, fresh: true) { outcome2 in
+                    switch outcome2 {
+                    case .ok(let data):
+                        done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
+                    case .failed(let error):
+                        done(.failure(error))
+                    case .stalled:
+                        done(.failure(BackendError.timeout("合成")))
+                    }
+                }
             }
-            done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
-        }.resume()
+        }
+    }
+
+    /// 一次合成请求的结果：成功、失败，或者“复用的那条连接 10 秒都不动”
+    private enum TtsOutcome {
+        case ok(Data)
+        case stalled
+        case failed(Error)
+    }
+
+    private func ttsAttempt(_ request: URLRequest, timeout: TimeInterval, fresh: Bool,
+                            completion: @escaping (TtsOutcome) -> Void) {
+        // 看门狗和请求本身都会回报，只认第一个
+        let lock = NSLock()
+        var reported = false
+        func report(_ outcome: TtsOutcome) {
+            lock.lock()
+            let first = !reported
+            reported = true
+            lock.unlock()
+            if first { completion(outcome) }
+        }
+        let task: URLSessionDataTask
+        if fresh {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = timeout
+            config.timeoutIntervalForResource = timeout + 5
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            let session = URLSession(configuration: config)
+            task = session.dataTask(with: request) { data, response, error in
+                session.finishTasksAndInvalidate()
+                report(Self.decodeTTS(data: data, response: response, error: error))
+            }
+        } else {
+            task = URLSession.shared.dataTask(with: request) { data, response, error in
+                report(Self.decodeTTS(data: data, response: response, error: error))
+            }
+        }
+        task.resume()
+        if !fresh {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10.0) {
+                task.cancel()
+                report(.stalled)
+            }
+        }
+    }
+
+    private static func decodeTTS(data: Data?, response: URLResponse?, error: Error?) -> TtsOutcome {
+        if let error = error { return .failed(error) }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard let data = data else { return .failed(BackendError.empty) }
+        guard (200..<300).contains(code) else {
+            return .failed(BackendError.http(code, String(data: data, encoding: .utf8) ?? ""))
+        }
+        return .ok(data)
     }
 
     /// 预热：翻译模型和合成引擎第一次干活要现场准备（合成首句约 10 秒）。

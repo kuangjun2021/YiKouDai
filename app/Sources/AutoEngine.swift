@@ -473,12 +473,12 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 guard let self = self, self.listening, self.current === turn else { return }
                 switch result {
                 case .failure(let error):
-                    // 网络抖一下（握手失败、连接被丢）就隔半秒再试一次；服务器明确报错的不重试
-                    if attempt == 1, Self.isNetworkGlitch(error) {
+                    // 网络抖一下（握手失败、连接被丢）就隔 0.3 秒再试，最多 3 次；服务器明确报错的不重试
+                    if attempt < 3, AsrSession.isNetworkGlitch(error) {
                         self.log("翻译没要回来（\(error.localizedDescription)），再试一次")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                             guard let self = self, self.listening, self.current === turn else { return }
-                            self.translate(turn, attempt: 2)
+                            self.translate(turn, attempt: attempt + 1)
                         }
                         return
                     }
@@ -515,11 +515,11 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 guard let self = self, self.listening, self.current === turn else { return }
                 switch ttsResult {
                 case .failure(let error):
-                    if attempt == 1, Self.isNetworkGlitch(error) {
+                    if attempt < 3, AsrSession.isNetworkGlitch(error) {
                         self.log("声音没要回来（\(error.localizedDescription)），再试一次")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                             guard let self = self, self.listening, self.current === turn else { return }
-                            self.requestSpeech(turn, text: text, terms: terms, started: started, attempt: 2)
+                            self.requestSpeech(turn, text: text, terms: terms, started: started, attempt: attempt + 1)
                         }
                         return
                     }
@@ -535,18 +535,6 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                     self.play(speech.data, restore: .listening)
                 }
             }
-        }
-    }
-
-    /// 网络抖一下的错误：握手失败、连接被丢、连不上、超时。隔半秒重试一次通常就好了
-    private static func isNetworkGlitch(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .secureConnectionFailed, .networkConnectionLost, .cannotConnectToHost, .timedOut,
-             .notConnectedToInternet, .dnsLookupFailed, .cannotFindHost:
-            return true
-        default:
-            return false
         }
     }
 
