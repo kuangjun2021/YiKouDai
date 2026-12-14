@@ -40,6 +40,7 @@ final class AsrSession {
     private var outgoing: [Data] = []
     private var drainTimer: DispatchSourceTimer?
     private var guardTimer: DispatchSourceTimer?
+    private var pingTimer: DispatchSourceTimer?
     private var onResult: ((Result<Transcription, Error>) -> Void)?
     // 后端 0.55 秒静音就切一段；这里把多段拼起来，等用户按键或我们自己的静音计时到点再交卷
     private var segments: [(text: String, language: String, probability: Double)] = []
@@ -49,6 +50,7 @@ final class AsrSession {
     private var continuous = false
     // 本地 VAD 判到静音后，用同一条 WebSocket 走 stop→final→start
     private var flushing = false
+    private var onReady: (() -> Void)?
     private var onSegment: ((Transcription) -> Void)?
     private var onFailure: ((Error) -> Void)?
     private var onWarning: ((String) -> Void)?
@@ -63,6 +65,7 @@ final class AsrSession {
 
     func start(done: @escaping (Result<Transcription, Error>) -> Void) {
         continuous = false
+        onReady = nil
         onSegment = nil
         onFailure = nil
         onWarning = nil
@@ -72,12 +75,14 @@ final class AsrSession {
 
     /// 自动模式：连一次，之后每个 final 都通过 onSegment 交出来；
     /// 不自动 complete，也不每句 stop；只在停止/暂停时 cancel。
-    func startContinuous(onSegment: @escaping (Transcription) -> Void,
+    func startContinuous(onReady: (() -> Void)? = nil,
+                         onSegment: @escaping (Transcription) -> Void,
                          onFailure: @escaping (Error) -> Void,
                          onWarning: @escaping (String) -> Void) {
         continuous = true
         flushing = false
         onResult = nil
+        self.onReady = onReady
         self.onSegment = onSegment
         self.onFailure = onFailure
         self.onWarning = onWarning
@@ -175,6 +180,7 @@ final class AsrSession {
             flushing = false
             stopTimers()
             onResult = nil
+            onReady = nil
             onSegment = nil
             onFailure = nil
             onWarning = nil
@@ -219,6 +225,10 @@ final class AsrSession {
             guardTimer?.cancel()
             sendRaw(.string(#"{"type":"start"}"#))
             startDrain()
+            if continuous {
+                startPing()
+                onReady?()
+            }
             if pendingFinish { flushAndStop() }
         case "status":
             serverState = obj["state"] as? String ?? ""
@@ -292,8 +302,31 @@ final class AsrSession {
         guardTimer = timer
     }
 
+    /// 自动模式每 25 秒发一次 WebSocket ping：保活反代/网关空闲超时，连接被掐也能第一时间发现重连
+    private func startPing() {
+        pingTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 25, repeating: 25, leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self = self, !self.finished else { return }
+            self.task?.sendPing { [weak self] error in
+                guard let self = self, let error = error else { return }
+                self.queue.async {
+                    self.fail(error)
+                }
+            }
+        }
+        timer.resume()
+        pingTimer = timer
+    }
+
     private func sendRaw(_ message: URLSessionWebSocketTask.Message) {
-        task?.send(message) { _ in }
+        task?.send(message) { [weak self] error in
+            guard let self = self, let error = error else { return }
+            self.queue.async {
+                self.fail(error)
+            }
+        }
     }
 
     /// 把攒下来的多段拼成一句交出去
@@ -334,6 +367,7 @@ final class AsrSession {
             continuous = false
             let callback = onFailure
             onFailure = nil
+            onReady = nil
             onSegment = nil
             onWarning = nil
             onResult = nil
@@ -348,8 +382,10 @@ final class AsrSession {
     private func stopTimers() {
         drainTimer?.cancel()
         guardTimer?.cancel()
+        pingTimer?.cancel()
         drainTimer = nil
         guardTimer = nil
+        pingTimer = nil
     }
 
     private func close() {

@@ -65,6 +65,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private var idleWork: DispatchWorkItem?
     private var speechGuard: DispatchWorkItem?
     private var reconnectWork: DispatchWorkItem?
+    private var reconnectAttempts = 0
     private var player: AVAudioPlayer?
     private var replayRestore: State?
     /// TTS 放完后先闭嘴 0.45 秒，别把喇叭余音当成下一句
@@ -224,6 +225,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         idleWork?.cancel(); idleWork = nil
         speechGuard?.cancel(); speechGuard = nil
         reconnectWork?.cancel(); reconnectWork = nil
+        reconnectAttempts = 0
         session?.cancel(); session = nil
         pendingText = ""
         pendingLanguage = ""
@@ -241,25 +243,41 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         guard listening, session == nil else { return }
         let s = AsrSession()
         session = s
-        s.startContinuous(onSegment: { [weak self] transcription in
+        let isReconnect = reconnectAttempts > 0
+        s.startContinuous(onReady: { [weak self, weak s] in
+            DispatchQueue.main.async {
+                guard let self = self, let s = s, self.session === s, self.listening else { return }
+                let wasReconnecting = self.reconnectAttempts > 0
+                self.reconnectAttempts = 0
+                if self.notice == "识别服务断开，重连中" {
+                    self.notice = ""
+                    self.onNotice?()
+                }
+                self.log(wasReconnecting ? "连续识别已重连就绪" : "连续识别已就绪")
+            }
+        }, onSegment: { [weak self] transcription in
             DispatchQueue.main.async { self?.handleSegment(transcription) }
         }, onFailure: { [weak self] error in
             DispatchQueue.main.async { self?.handleSessionFailure(error) }
         }, onWarning: { [weak self] message in
             DispatchQueue.main.async { self?.handleWarning(message) }
         })
-        log("连续识别已连接")
+        log(isReconnect ? "连续识别重连中…" : "连续识别连接中…")
     }
 
     private func scheduleReconnect() {
         reconnectWork?.cancel()
         guard listening, session == nil, state != .paused, state != .ready else { return }
+        reconnectAttempts += 1
+        // 首次断线 0.5 秒秒回；连续失败逐步退避到 1.5s / 3s，避免断网狂刷
+        let delay: TimeInterval = reconnectAttempts == 1 ? 0.5 : (reconnectAttempts == 2 ? 1.5 : 3.0)
+        log(String(format: "%.1f 秒后自动重连（第 %d 次）", delay, reconnectAttempts))
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.listening, self.session == nil else { return }
             self.openSession()
         }
         reconnectWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func handleSegment(_ transcription: Transcription) {
