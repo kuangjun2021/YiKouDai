@@ -143,6 +143,7 @@ final class AutoController: UIViewController {
     private let noticeLabel = makeLabel("", size: 12, color: .ykAmber, lines: 2)
     private let flipButton = UIButton(type: .system)
     private var flipped = false
+    private var lastMediaKeyAt: Double = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -242,24 +243,28 @@ final class AutoController: UIViewController {
         AutoEngine.shared.onPlayingChange = { [weak self] playing in self?.pane.setPlaying(playing) }
         AutoEngine.shared.onNotice = { [weak self] in self?.render() }
         AutoEngine.shared.onLevel = { [weak self] level in self?.showLevel(level) }
-        AutoEngine.shared.prepare()
-        // 自动页在前台：手动引擎让位，耳机媒体键转给自动模式（开始/暂停），不再误唤醒手动
+        // 先声明手动引擎让位，再 prepare() 进入 A2DP 媒体键待命 + NowPlaying，保证一进页单击就能触发
         Engine.shared.suspendedForAuto = true
         Engine.shared.autoMediaKeyHandler = { [weak self] commandID in
             self?.handleAutoMediaKey(commandID)
         }
+        AutoEngine.shared.prepare()
         render()
     }
 
-    /// 耳机媒体键在自动页的语义：待开始/已暂停 → 开始/继续；监听中 → 暂停
+    /// 耳机媒体键在自动页的语义：带 0.4 秒防抖，待开始/已暂停 → 开始/继续；监听中 → 暂停
     private func handleAutoMediaKey(_ commandID: String) {
+        guard commandID == "playPause" else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastMediaKeyAt >= 0.4 else { return }
+        lastMediaKeyAt = now
         switch AutoEngine.shared.state {
         case .ready:
-            if commandID == "playPause" || commandID == "play" { AutoEngine.shared.start() }
+            AutoEngine.shared.start()
         case .paused:
-            if commandID == "playPause" || commandID == "play" { AutoEngine.shared.resume() }
+            AutoEngine.shared.resume()
         case .listening, .recognizing, .translating:
-            if commandID == "playPause" || commandID == "pause" { AutoEngine.shared.pause() }
+            AutoEngine.shared.pause()
         case .speaking:
             AutoEngine.shared.togglePlayback()
         }
@@ -268,6 +273,7 @@ final class AutoController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        AutoEngine.shared.refreshStandbyIfIdle()
         render()
     }
 
@@ -277,7 +283,7 @@ final class AutoController: UIViewController {
         if isMovingFromParent {
             Engine.shared.suspendedForAuto = false
             Engine.shared.autoMediaKeyHandler = nil
-            AutoEngine.shared.stop()
+            AutoEngine.shared.stop(leavingPage: true)
         }
     }
 

@@ -84,7 +84,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 开关
 
-    /// 进自动页时只准备，不录音；等用户点“开始自动”
+    /// 进自动页时只准备，不录音；保持轻量 A2DP 待命 + NowPlaying，让耳机单击 100% 送进译口袋
     func prepare() {
         cleanup()
         listening = false
@@ -95,7 +95,23 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onTurnsChange?()
         onStateChange?()
         onNotice?()
-        log("自动模式待开始")
+        enterStandbyMediaRoute()
+        log("自动模式待开始（已保活媒体键）")
+    }
+
+    /// 从设置页等返回自动页时，若仍处于待开始/已暂停，确保退回 A2DP 媒体键待命态
+    func refreshStandbyIfIdle() {
+        guard state == .ready || state == .paused else { return }
+        enterStandbyMediaRoute()
+    }
+
+    /// 待开始 / 暂停时切回 .playback（不占 HFP 麦）+ 静音保活 + NowPlaying，确保单击镜腿稳稳触发
+    private func enterStandbyMediaRoute() {
+        guard Engine.shared.suspendedForAuto else { return }
+        Capture.shared.shutdown()
+        Capture.setupAutoStandbySession()
+        SoundBoard.shared.startKeepingAlive()
+        Engine.shared.publishNowPlaying(subtitle: "自动模式 · 单击开始")
     }
 
     func start() {
@@ -114,12 +130,13 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onTurnsChange?()
         onStateChange?()
         onNotice?()
-        SoundBoard.shared.startKeepingAlive()
-        // 先等蓝牙 HFP 路由切到位再开录音，保证一开录就是 E13 16k（内置麦时立即通过）
+        // 先等蓝牙 HFP 路由切到位再放提示音和开录音，保证一开录就是 E13 16k（内置麦时立即通过）
         Capture.prepareForStart { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.listening, self.state == .listening else { return }
+            SoundBoard.shared.startKeepingAlive()
+            Engine.shared.publishNowPlaying(subtitle: "自动模式监听中")
             SoundBoard.shared.play(.startMe) { [weak self] in
-                guard let self = self else { return }
+                guard let self = self, self.listening, self.state == .listening else { return }
                 self.beginCapture()
             }
         }
@@ -127,6 +144,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     /// 提示音放完才真正开录，别把提示音录进去
     private func beginCapture() {
+        guard listening, state == .listening else { return }
         do {
             try Capture.shared.start(channel: 0, onPacket: { [weak self] data in
                 DispatchQueue.main.async { self?.handlePacket(data) }
@@ -137,9 +155,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             listening = false
             state = .ready
             notice = "麦克风启动失败：\(error.localizedDescription)"
-            SoundBoard.shared.stopKeepingAlive()
-            Capture.shared.shutdown()
-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            enterStandbyMediaRoute()
             log("启动失败：\(error.localizedDescription)")
             onNotice?()
             onStateChange?()
@@ -152,60 +168,43 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         log("录入采样率 \(Int(status.rate)) Hz（E13 蓝牙麦应为 16000）")
     }
 
-    func stop() {
+    func stop(leavingPage: Bool = false) {
+        let wasActive = listening || state != .ready
         cleanup()
         Capture.shared.shutdown()
-        SoundBoard.shared.stopKeepingAlive()
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         listening = false
         state = .ready
         notice = ""
         onPlayingChange?(false)
         onStateChange?()
         onNotice?()
-        SoundBoard.shared.play(.cancelled)
+        if leavingPage {
+            SoundBoard.shared.stopKeepingAlive()
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        } else {
+            // 先切回 A2DP 待命保活再放提示音：既保证提示音能响出来，又让 E13 立刻退回音乐态以便下次单击开始
+            enterStandbyMediaRoute()
+            if wasActive { SoundBoard.shared.play(.cancelled) }
+        }
         log("自动模式停止")
     }
 
     func pause() {
         guard listening, state != .paused, state != .ready else { return }
         cleanup()
-        Capture.shared.stop()
         state = .paused
         notice = ""
         onPlayingChange?(false)
         onStateChange?()
         onNotice?()
+        // 暂停时释放 HFP 麦回到 A2DP 待命 + NowPlaying，让老爹随时单击镜腿就能继续
+        enterStandbyMediaRoute()
         SoundBoard.shared.play(.cancelled)
-        log("自动模式：2 分钟没人说话，暂停")
+        log("自动模式已暂停（退回媒体待命，单击可继续）")
     }
 
     func resume() {
         guard canResume else { return }
-        // 先等路由到位，再放提示音，放完才开录
-        Capture.prepareForStart { [weak self] in
-            guard let self = self else { return }
-            SoundBoard.shared.play(.startMe) { [weak self] in
-                guard let self = self else { return }
-                self.resumeCapture()
-            }
-        }
-    }
-
-    private func resumeCapture() {
-        do {
-            try Capture.shared.start(channel: 0, onPacket: { [weak self] data in
-                DispatchQueue.main.async { self?.handlePacket(data) }
-            }, onLevel: { [weak self] level in
-                DispatchQueue.main.async { self?.handleLevel(level) }
-            })
-        } catch {
-            state = .paused
-            notice = "继续失败：\(error.localizedDescription)"
-            onNotice?()
-            onStateChange?()
-            return
-        }
         state = .listening
         notice = ""
         pendingText = ""
@@ -215,6 +214,34 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         localVad.reset()
         onStateChange?()
         onNotice?()
+        // 先等路由到位，再放提示音，放完才开录
+        Capture.prepareForStart { [weak self] in
+            guard let self = self, self.listening, self.state == .listening else { return }
+            SoundBoard.shared.startKeepingAlive()
+            Engine.shared.publishNowPlaying(subtitle: "自动模式监听中")
+            SoundBoard.shared.play(.startMe) { [weak self] in
+                guard let self = self, self.listening, self.state == .listening else { return }
+                self.resumeCapture()
+            }
+        }
+    }
+
+    private func resumeCapture() {
+        guard listening, state == .listening else { return }
+        do {
+            try Capture.shared.start(channel: 0, onPacket: { [weak self] data in
+                DispatchQueue.main.async { self?.handlePacket(data) }
+            }, onLevel: { [weak self] level in
+                DispatchQueue.main.async { self?.handleLevel(level) }
+            })
+        } catch {
+            state = .paused
+            notice = "继续失败：\(error.localizedDescription)"
+            enterStandbyMediaRoute()
+            onNotice?()
+            onStateChange?()
+            return
+        }
         openSession()
         resetIdle()
         log("自动模式继续；麦克风：" + Capture.inputDescription())

@@ -69,16 +69,35 @@ final class Capture {
         AVAudioSession.sharedInstance().availableInputs ?? []
     }
 
+    /// 自动页待命/暂停时的轻量音频会话：只走 .playback（A2DP 音乐态），不占 HFP 麦，
+    /// 让蓝牙耳机/眼镜退回音乐态并保持 NowPlaying 活跃，确保单击镜腿 100% 路由进译口袋。
+    static func setupAutoStandbySession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+        } catch {
+            try? session.setCategory(.playback, options: [])
+        }
+        try? session.setActive(true, options: [])
+    }
+
     /// 当前路由的输入是不是蓝牙（HFP）
     static func currentRouteIsBluetoothInput() -> Bool {
         isBluetoothPort(AVAudioSession.sharedInstance().currentRoute.inputs.first)
     }
 
-    /// 自动模式启动前先把音频会话配好，并等蓝牙 HFP 路由真正切到位（最多 2 秒）。
+    /// 自动模式启动前先把音频会话配好，若选了蓝牙麦则等蓝牙 HFP 路由真正切到位（最多 2 秒）。
     /// 蓝牙 SCO 握手约需 1 秒；不等它，AVAudioEngine 会抓着切换前的 iPhone 麦开录。
-    /// 只用 currentRoute 判断（availableInputs 在 HFP 激活期间会卡主线程好几秒）。
+    /// 选手机麦时立即通过，不白等 2 秒；只用 currentRoute 判断（避免 availableInputs 卡主线程）。
     static func prepareForStart(done: @escaping () -> Void) {
         setupSession()
+        let allowBT = Settings.shared.model.allowBluetoothMic
+        let wanted = Settings.shared.model.preferredInputUID
+        let wantsBT = allowBT && !wanted.isEmpty && wanted != "Built-In Microphone"
+        guard wantsBT else {
+            done()
+            return
+        }
         let deadline = Date().addingTimeInterval(2.0)
         func poll() {
             if currentRouteIsBluetoothInput() || Date() >= deadline {

@@ -267,10 +267,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     }
 
     /// 让系统把这个 App 当成“正在放音乐的 App”，锁屏后耳机的媒体键才会送到这里
-    private func publishNowPlaying() {
+    func publishNowPlaying(subtitle: String = "播放/暂停 我说 · 下一曲 对方说") {
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: "译口袋",
-            MPMediaItemPropertyArtist: "播放/暂停 我说 · 下一曲 对方说",
+            MPMediaItemPropertyArtist: subtitle,
             MPNowPlayingInfoPropertyPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
