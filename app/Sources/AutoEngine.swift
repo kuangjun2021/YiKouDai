@@ -113,8 +113,19 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onTurnsChange?()
         onStateChange?()
         onNotice?()
-        Capture.setupSession()
         SoundBoard.shared.startKeepingAlive()
+        // 先等蓝牙 HFP 路由切到位再开录音，保证一开录就是 E13 16k（内置麦时立即通过）
+        Capture.prepareForStart { [weak self] in
+            guard let self = self else { return }
+            SoundBoard.shared.play(.startMe) { [weak self] in
+                guard let self = self else { return }
+                self.beginCapture()
+            }
+        }
+    }
+
+    /// 提示音放完才真正开录，别把提示音录进去
+    private func beginCapture() {
         do {
             try Capture.shared.start(channel: 0, onPacket: { [weak self] data in
                 DispatchQueue.main.async { self?.handlePacket(data) }
@@ -151,6 +162,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onPlayingChange?(false)
         onStateChange?()
         onNotice?()
+        SoundBoard.shared.play(.cancelled)
         log("自动模式停止")
     }
 
@@ -163,11 +175,23 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onPlayingChange?(false)
         onStateChange?()
         onNotice?()
+        SoundBoard.shared.play(.cancelled)
         log("自动模式：2 分钟没人说话，暂停")
     }
 
     func resume() {
         guard canResume else { return }
+        // 先等路由到位，再放提示音，放完才开录
+        Capture.prepareForStart { [weak self] in
+            guard let self = self else { return }
+            SoundBoard.shared.play(.startMe) { [weak self] in
+                guard let self = self else { return }
+                self.resumeCapture()
+            }
+        }
+    }
+
+    private func resumeCapture() {
         do {
             try Capture.shared.start(channel: 0, onPacket: { [weak self] data in
                 DispatchQueue.main.async { self?.handlePacket(data) }

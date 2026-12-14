@@ -69,6 +69,27 @@ final class Capture {
         AVAudioSession.sharedInstance().availableInputs ?? []
     }
 
+    /// 当前路由的输入是不是蓝牙（HFP）
+    static func currentRouteIsBluetoothInput() -> Bool {
+        isBluetoothPort(AVAudioSession.sharedInstance().currentRoute.inputs.first)
+    }
+
+    /// 自动模式启动前先把音频会话配好，并等蓝牙 HFP 路由真正切到位（最多 2 秒）。
+    /// 蓝牙 SCO 握手约需 1 秒；不等它，AVAudioEngine 会抓着切换前的 iPhone 麦开录。
+    /// 只用 currentRoute 判断（availableInputs 在 HFP 激活期间会卡主线程好几秒）。
+    static func prepareForStart(done: @escaping () -> Void) {
+        setupSession()
+        let deadline = Date().addingTimeInterval(2.0)
+        func poll() {
+            if currentRouteIsBluetoothInput() || Date() >= deadline {
+                done()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: poll)
+        }
+        poll()
+    }
+
     /// 用户点哪个就用哪个，记住这个选择
     static func selectInput(_ input: AVAudioSessionPortDescription) {
         Settings.shared.model.preferredInputUID = input.uid
