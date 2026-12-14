@@ -1709,12 +1709,12 @@ final class MicController: UIViewController {
             Capture.shared.restartEngine()
             Engine.shared.note(self.btMicSwitch.isOn ? "允许蓝牙耳机麦：开" : "允许蓝牙耳机麦：关")
             self.refresh()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 self?.refresh()
             }
         }, for: .valueChanged)
         stack.addArrangedSubview(btMicRow)
-        stack.addArrangedSubview(makeLabel("打开后下面列表才会显示蓝牙耳机/眼镜的麦克风；蓝牙通话通道为 8k/16k，RNNoise 会自动停用。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("打开后可选蓝牙耳机/眼镜麦（HFP 16k 通话通道，放音同走通话通道、RNNoise 停用）；关掉恢复高音质 A2DP 放音。", size: 13, color: .ykMuted))
 
         stack.addArrangedSubview(makeLabel("用哪个麦录入", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
@@ -1864,7 +1864,7 @@ final class MicController: UIViewController {
                 Capture.selectInput(input)
                 Capture.shared.restartEngine()
                 self?.refresh()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                     self?.refresh()
                 }
             }, for: .touchUpInside)

@@ -32,7 +32,8 @@ jobs:
       - name: Package deb
         run: |
           chmod +x scripts/package.sh
-          scripts/package.sh "0.5.32"
+          VERSION=$(grep 'MARKETING_VERSION:' app/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          scripts/package.sh "$VERSION"
 
       - uses: actions/upload-artifact@v4
         with:
