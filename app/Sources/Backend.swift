@@ -658,10 +658,12 @@ final class Backend {
             "ttsTerms": ttsTerms,
             "stream": true,
         ]
-        guard let request = authorizedRequest("/v1/speak", method: "POST", body: body, timeout: timeout) else {
+        guard var request = authorizedRequest("/v1/speak", method: "POST", body: body, timeout: timeout) else {
             DispatchQueue.main.async { done(.failedBeforeTranslation(BackendError.notConfigured)) }
             return nil
         }
+        // 不压缩：NDJSON 要两行分别到达（译文先上屏），压缩/攒包会把两行攒到一起
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return Task { [weak self] in
             guard let self = self else { return }
             await self.runSpeak(request: request, spoken: spoken,
@@ -732,10 +734,11 @@ final class Backend {
                     handleLine(line)
                 }
             } else {
-                // 整包 JSON（后端 stream 不生效或老版本）或者别的响应
+                // 整包 JSON（后端 stream 不生效或老版本）或者别的响应；按行收别逐字节 await（长句音频 JSON 可能几百 KB）
                 var raw = Data()
-                for try await byte in bytes {
-                    raw.append(byte)
+                for try await line in bytes.lines {
+                    raw.append(Data(line.utf8))
+                    raw.append(0x0A)
                     if raw.count > 8 * 1024 * 1024 { break }
                 }
                 if let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] {
