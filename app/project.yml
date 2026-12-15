@@ -23,7 +23,7 @@ settings:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
     MARKETING_VERSION: "0.5.44"
-    CURRENT_PROJECT_VERSION: "67"
+    CURRENT_PROJECT_VERSION: "68"
 
 targets:
   YiKouDai:

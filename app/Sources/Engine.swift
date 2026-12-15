@@ -57,6 +57,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var speaker: AVAudioPlayer?
     private var announcer: AVAudioPlayer?
     private var lastTheirLanguage = "ms"
+    /// 提示音会被麦克风录到一点：这段时间内的电平不拿去刷新“静音自动结束”计时，免得一触发就倒计时
+    private var toneGuardUntil: TimeInterval = 0
     private var lastEvent: [Key: Double] = [:]
     private var lastPress: [Key: Double] = [:]
     private var pendingWork: DispatchWorkItem?
@@ -474,6 +476,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             // 以前等提示音放完才开麦，一触发就说话开头几个字会丢
             self.openMic(who, turn: turn)
             guard self.current === turn, self.state == listening else { return }
+            // startMe 约 0.09 秒，startThem 两声约 0.29 秒；提示音期间的电平不触发静音计时
+            self.toneGuardUntil = Date().timeIntervalSince1970 + (who == .me ? 0.2 : 0.45)
             SoundBoard.shared.play(who == .me ? .startMe : .startThem)
         }
         if usesBluetoothMic {
@@ -510,6 +514,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     private func feed(_ level: Float) {
         onLevel?(level)
+        guard Date().timeIntervalSince1970 >= toneGuardUntil else { return }
         // 只用来刷新“说完静音 N 秒自动结束”的计时（设置里可关）；不再用来决定录不录/算不算听到
         if level > Settings.shared.model.speechThreshold {
             scheduleSilenceEnd()

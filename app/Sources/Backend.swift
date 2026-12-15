@@ -253,13 +253,13 @@ final class AsrSession {
         case "error":
             let where_ = obj["where"] as? String ?? ""
             let code = obj["code"] as? String ?? ""
-            if where_ == "final" || code == "empty_final" {
+            let message = obj["message"] as? String ?? "识别出错"
+            if code == "empty_final" || (where_ == "final" && message.contains("returned no text")) {
                 // 录音器自己收尾但没识别出文字：只是“这段没内容”的通知，连接没断。
                 // 以前把所有 error 都当连接失败，会主动断开重连，白白丢话
                 if continuous { onWarning?("这一段没有识别出文字") }
                 return
             }
-            let message = obj["message"] as? String ?? "识别出错"
             fail(BackendError.server(message))
         default:
             break
