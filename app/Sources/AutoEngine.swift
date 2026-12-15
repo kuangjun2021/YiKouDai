@@ -56,6 +56,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     var onLevel: ((Float) -> Void)?
 
     private var listening = false
+    /// 自动页在屏幕上（待开始/暂停时也允许把识别连接预热着）
+    private var pageActive = false
     private var session: AsrSession?
     private var current: Turn?
     /// 断线重连那几秒录到的包（100 毫秒一包，最多留 3 秒），连上后按顺序补发
@@ -79,8 +81,10 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 开关
 
-    /// 进自动页时只准备，不录音；保持轻量 A2DP 待命 + NowPlaying，让耳机单击 100% 送进译口袋
+    /// 进自动页时只准备，不录音；保持轻量 A2DP 待命 + NowPlaying，让耳机单击 100% 送进译口袋。
+    /// 同时先把识别连接预热好（不传音频），点“开始自动”就不用再等 2–3 秒握手
     func prepare() {
+        pageActive = true
         cleanup()
         listening = false
         turns.removeAll()
@@ -92,6 +96,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onNotice?()
         enterStandbyMediaRoute()
         log("自动模式待开始（已保活媒体键）")
+        openSession()
     }
 
     /// 从设置页等返回自动页时，若仍处于待开始/已暂停，确保退回 A2DP 媒体键待命态
@@ -114,7 +119,6 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         listening = true
         turns.removeAll()
         current = nil
-        notice = ""
         state = .listening
         onPlayingChange?(false)
         onTurnsChange?()
@@ -161,7 +165,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     func stop(leavingPage: Bool = false) {
         let wasActive = listening || state != .ready
-        cleanup()
+        if leavingPage { pageActive = false }
+        cleanup(keepSession: !leavingPage && pageActive)
         Capture.shared.shutdown()
         listening = false
         state = .ready
@@ -176,13 +181,16 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             // 先切回 A2DP 待命保活再放提示音：既保证提示音能响出来，又让 E13 立刻退回音乐态以便下次单击开始
             enterStandbyMediaRoute()
             if wasActive { SoundBoard.shared.play(.cancelled) }
+            // 留在自动页：保持预热连接，下次“开始自动”不用再等握手
+            openSession()
         }
         log("自动模式停止")
     }
 
     func pause() {
         guard listening, state != .paused, state != .ready else { return }
-        cleanup()
+        // 暂停时保留预热连接（不占麦、不传音频），继续听时秒接上
+        cleanup(keepSession: pageActive)
         state = .paused
         notice = ""
         onPlayingChange?(false)
@@ -197,10 +205,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     func resume() {
         guard canResume else { return }
         state = .listening
-        notice = ""
         onStateChange?()
         onNotice?()
-        // 先等路由到位再开录音；提示音同时响
+        // 先等路由到位再开录音；提示音同时响；预热连接还在就直接用
         Capture.prepareForStart { [weak self] in
             guard let self = self, self.listening, self.state == .listening else { return }
             SoundBoard.shared.startKeepingAlive()
@@ -230,23 +237,26 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         log("自动模式继续；麦克风：" + Capture.inputDescription())
     }
 
-    private func cleanup() {
+    /// 清理回放/排队状态；keepSession=true 时保留预热连接（待命/暂停时用，重连逻辑也继续跑）
+    private func cleanup(keepSession: Bool = false) {
         speechGuard?.cancel(); speechGuard = nil
-        reconnectWork?.cancel(); reconnectWork = nil
-        reconnectAttempts = 0
-        session?.cancel(); session = nil
         current = nil
         player?.stop(); player = nil
         isPlaying = false
         replayRestore = nil
         deferred.removeAll()
         pendingAudio.removeAll()
+        guard !keepSession else { return }
+        reconnectWork?.cancel(); reconnectWork = nil
+        reconnectAttempts = 0
+        session?.cancel(); session = nil
     }
 
     // MARK: - 连续识别
 
     private func openSession() {
-        guard listening, session == nil else { return }
+        guard pageActive, session == nil else { return }
+        reconnectWork?.cancel(); reconnectWork = nil
         let s = AsrSession()
         session = s
         // 先把断线期间攒下的音频按顺序塞给它（sendAudio 会排到连接就绪后再发）
@@ -259,7 +269,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         let isReconnect = reconnectAttempts > 0
         s.startContinuous(onReady: { [weak self, weak s] in
             DispatchQueue.main.async {
-                guard let self = self, let s = s, self.session === s, self.listening else { return }
+                guard let self = self, let s = s, self.session === s, self.pageActive else { return }
                 let wasReconnecting = self.reconnectAttempts > 0
                 self.reconnectAttempts = 0
                 self.notice = ""
@@ -280,7 +290,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     private func scheduleReconnect() {
         reconnectWork?.cancel()
-        guard listening, session == nil, state != .paused, state != .ready else { return }
+        guard pageActive, session == nil else { return }
         reconnectAttempts += 1
         // 头几次几乎立刻重连（走代理时握手偶尔会失败一下），连续失败再逐步放慢到 3 秒
         var delay: TimeInterval = 3.0
@@ -293,7 +303,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         }
         log(String(format: "%.1f 秒后自动重连（第 %ld 次）", delay, reconnectAttempts))
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.listening, self.session == nil else { return }
+            guard let self = self, self.pageActive, self.session == nil else { return }
             self.openSession()
         }
         reconnectWork = work
@@ -328,10 +338,10 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     }
 
     private func handleSessionFailure(_ error: Error) {
-        guard listening else { return }
+        guard pageActive else { return }
         let closeInfo = session?.lastCloseInfo ?? ""
         session = nil
-        if state != .speaking && state != .translating {
+        if state != .speaking && state != .translating && state != .paused && state != .ready {
             state = .listening
             onStateChange?()
         }

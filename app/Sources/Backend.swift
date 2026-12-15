@@ -294,13 +294,15 @@ final class AsrSession {
         guardTimer = timer
     }
 
-    /// 自动模式每 25 秒发一次 WebSocket ping：保活反代/网关空闲超时，连接被掐也能第一时间发现重连
+    /// 自动模式每 25 秒发一次 WebSocket ping + 一条文本 ping：
+    /// 协议 ping 保活反代/网关并第一时间发现断线；文本 ping 让 API 桥的“90 秒没客户端消息就关流”不会误关待命中的预热连接
     private func startPing() {
         pingTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 25, repeating: 25, leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             guard let self = self, !self.finished else { return }
+            self.sendRaw(.string(#"{"type":"ping"}"#))
             let gen = self.connectionGen
             self.task?.sendPing { [weak self] error in
                 guard let self = self, let error = error else { return }
