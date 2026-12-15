@@ -64,7 +64,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var silenceWork: DispatchWorkItem?
     private var routeWork: DispatchWorkItem?
     private var speakGuard: DispatchWorkItem?
-    private var heardSpeech = false
     private var started = false
     /// 点过“退出”以后就是停止状态：不占音频、不响应按键
     private(set) var isDormant = false
@@ -456,7 +455,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             SoundBoard.shared.play(.error)
             return
         }
-        heardSpeech = false
         silenceWork?.cancel()
         // 上一回合的识别对象已经用完，先清掉，免得提示音期间点结束时拿到旧连接
         asr = nil
@@ -468,27 +466,15 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         setState(listening)
         bluetoothStandbyActive = false
 
-        // 蓝牙麦待命时先切回 HFP 并等路由到位（最多 2 秒），再放提示音、开麦；
-        // 内置麦立即通过，和原来一样
+        // 蓝牙麦待命时先切回 HFP 并等路由到位（最多 2 秒），再开麦；内置麦立即通过
         let begin: () -> Void = { [weak self] in
             guard let self = self, self.current === turn, self.state == listening else { return }
             self.log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
-
-            // 先放提示音，放完再开麦，免得把提示音录进去
-            SoundBoard.shared.play(who == .me ? .startMe : .startThem) { [weak self] in
-                guard let self = self, self.current === turn, self.state == listening else { return }
-                self.openMic(who, turn: turn)
-            }
-
-            // 多久没人说话就取消
-            let limit = auto ? 5.0 : max(3.0, Settings.shared.model.idleTimeout)
-            let work = DispatchWorkItem { [weak self] in
-                guard let self = self, self.current === turn, !self.heardSpeech else { return }
-                self.abort(tone: auto ? nil : .error)
-                if !auto { self.log("\(Int(limit)) 秒没人说话，取消了") }
-            }
-            self.idleWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
+            // 先开麦再响提示音：提示音会被录进去一点，但后端会把开头这声“嘀”忽略（实测）；
+            // 以前等提示音放完才开麦，一触发就说话开头几个字会丢
+            self.openMic(who, turn: turn)
+            guard self.current === turn, self.state == listening else { return }
+            SoundBoard.shared.play(who == .me ? .startMe : .startThem)
         }
         if usesBluetoothMic {
             log("切回蓝牙麦（HFP）…")
@@ -524,8 +510,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     private func feed(_ level: Float) {
         onLevel?(level)
+        // 只用来刷新“说完静音 N 秒自动结束”的计时（设置里可关）；不再用来决定录不录/算不算听到
         if level > Settings.shared.model.speechThreshold {
-            if !heardSpeech { heardSpeech = true }
             scheduleSilenceEnd()
         }
     }
@@ -552,20 +538,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    /// 说完了：停录音，等识别结果
+    /// 说完了：停录音，等识别结果。有没有听到内容交给后端判断（final 或 turn_end）
     private func finishListening() {
         idleWork?.cancel()
         silenceWork?.cancel()
         // 先把攒着不够一包的尾巴（最多半秒）交出去，再停麦，最后一个字不会卡在半包里
         if let tail = Capture.shared.takePartialPacket() { asr?.sendAudio(tail) }
         Capture.shared.stop()
-        guard heardSpeech else {
-            // 一句都没听到，别去等 20 秒识别
-            abort(tone: .cancelled)
-            return
-        }
         guard let session = asr else {
-            // 提示音还没放完就点了结束：这一句直接收掉，别卡在“识别中”
             abort(tone: .cancelled)
             return
         }

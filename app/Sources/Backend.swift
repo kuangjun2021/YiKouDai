@@ -48,8 +48,6 @@ final class AsrSession {
     private var pendingFinish = false
     // 自动模式用：一条流连续收多段 final，不每句 stop/重连
     private var continuous = false
-    // 本地 VAD 判到静音后，用同一条 WebSocket 走 stop→final→start
-    private var flushing = false
     private var onReady: (() -> Void)?
     private var onSegment: ((Transcription) -> Void)?
     private var onFailure: ((Error) -> Void)?
@@ -86,7 +84,6 @@ final class AsrSession {
                          onFailure: @escaping (Error) -> Void,
                          onWarning: @escaping (String) -> Void) {
         continuous = true
-        flushing = false
         onResult = nil
         self.onReady = onReady
         self.onSegment = onSegment
@@ -151,42 +148,6 @@ final class AsrSession {
         }
     }
 
-    /// 本地 VAD 判到静音：把攒着的音频发完，发 stop；final 后同一条连接再 start
-    func flushContinuous() {
-        onQueue { s in
-            guard s.continuous, s.ready, !s.finished, !s.stopping, !s.flushing else { return }
-            s.flushing = true
-            s.drainTimer?.cancel()
-            while !s.outgoing.isEmpty { s.sendRaw(.data(s.outgoing.removeFirst())) }
-            s.sendRaw(.string(#"{"type":"stop"}"#))
-            // 后端没有录音时会回 turn_end；万一没等到，兜底自己恢复。
-            // 0.9 秒：后端出字一般 0.5～1 秒，等太久会白白漏掉后面的半句话
-            s.arm(0.9, "切段") { $0.finishFlush() }
-        }
-    }
-
-    private func finishFlush() {
-        guard flushing, !finished else { return }
-        flushing = false
-        guardTimer?.cancel()
-        sendRaw(.string(#"{"type":"start"}"#))
-        startDrain()
-    }
-
-    /// 这一段不要了（只是响了一声）：让后端把当前这段录音丢掉、不做识别，连接照常用
-    func cancelContinuous() {
-        onQueue { s in
-            guard s.continuous, !s.finished else { return }
-            s.sendRaw(.string(#"{"type":"cancel"}"#))
-        }
-    }
-
-    /// 只有一个语气词（嗯/啊/哦…）的结果：多半是开头一声轻响被识别出来了，不当成内容
-    static func isFillerOnly(_ text: String) -> Bool {
-        let compact = text.replacingOccurrences(of: "[\\s\\p{P}\\p{S}]", with: "", options: .regularExpression)
-        return compact.count == 1 && "嗯啊哦呃唉呀哈噢唔哎嘿".contains(compact)
-    }
-
     private func flushAndStop() {
         drainTimer?.cancel()
         while !outgoing.isEmpty { sendRaw(.data(outgoing.removeFirst())) }
@@ -203,7 +164,6 @@ final class AsrSession {
         queue.sync {
             guard !finished else { return }
             finished = true
-            flushing = false
             stopTimers()
             onResult = nil
             onReady = nil
@@ -268,12 +228,9 @@ final class AsrSession {
                 if !text.isEmpty {
                     onSegment?(Transcription(text: text, language: language, probability: probability))
                 }
-                if flushing { finishFlush() }
                 return
             }
-            // 还没按结束就先收到一个语气词（嗯/啊…）：多半是开头一声轻响，不算内容；
-            // 按结束以后收到的一律算最后一段
-            if !text.isEmpty, stopping || !Self.isFillerOnly(text) {
+            if !text.isEmpty {
                 segments.append((text: text, language: language, probability: probability))
             }
             // 用户已经按结束了：这就是最后一段，交卷
@@ -284,8 +241,7 @@ final class AsrSession {
             }
         case "turn_end":
             if continuous {
-                // 后端没有录音可切时只回 turn_end，也要把同一条流重新 start
-                if flushing { finishFlush() }
+                break
             } else if stopping {
                 // 手动模式：后端明确说这轮没内容，别等 20 秒超时
                 if segments.isEmpty {
@@ -295,6 +251,14 @@ final class AsrSession {
                 }
             }
         case "error":
+            let where_ = obj["where"] as? String ?? ""
+            let code = obj["code"] as? String ?? ""
+            if where_ == "final" || code == "empty_final" {
+                // 录音器自己收尾但没识别出文字：只是“这段没内容”的通知，连接没断。
+                // 以前把所有 error 都当连接失败，会主动断开重连，白白丢话
+                if continuous { onWarning?("这一段没有识别出文字") }
+                return
+            }
             let message = obj["message"] as? String ?? "识别出错"
             fail(BackendError.server(message))
         default:
@@ -423,7 +387,6 @@ final class AsrSession {
             return
         }
         finished = true
-        flushing = false
         stopTimers()
         // 关之前先把关闭码记下来：是服务器主动关（1000 空闲 / 1011 心跳超时…）还是网络直接断，日志里要看得出
         if let task = task {
