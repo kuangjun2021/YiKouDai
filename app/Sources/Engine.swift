@@ -585,7 +585,78 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func translate(_ turn: Turn) {
+    /// 合并接口 /v1/speak：一次公网往返先拿译文、紧接着带回声音（老后端/无音频时回退老两步）
+    private func translate(_ turn: Turn, attempt: Int = 1) {
+        let settings = Settings.shared.model
+        let terms = settings.termsEnabled
+        let targets = turn.who == .me ? ["en", "ms"] : ["zh"]
+        let spoken = spokenLang(for: turn)
+        Backend.shared.speak(
+            text: turn.text, source: turn.source, targets: targets, spoken: [spoken],
+            voices: [spoken: Self.voice(for: spoken)], rates: [spoken: Self.rate(for: spoken)],
+            terms: terms, ttsTerms: terms, normalize: settings.loudBoost,
+            onTranslations: { [weak self] tr in
+                DispatchQueue.main.async {
+                    guard let self = self, self.state == .translating, self.current === turn else { return }
+                    turn.translations = tr.translations
+                    turn.spokenLang = spoken
+                    self.setState(.speaking)
+                }
+            },
+            onAudio: { [weak self] lang, data in
+                DispatchQueue.main.async {
+                    guard let self = self, self.state == .speaking, self.current === turn else { return }
+                    turn.spokenLang = lang
+                    turn.audio = data
+                    self.log("合并接口直接带回声音（\(data.count / 1024) KB）")
+                    self.play(data, who: turn.who)
+                }
+            },
+            done: { [weak self] outcome in
+                DispatchQueue.main.async {
+                    guard let self = self, self.current === turn else { return }
+                    switch outcome {
+                    case .completed:
+                        break
+                    case .noAudio:
+                        if self.state == .speaking {
+                            // 译文已上屏但没带回声音：用译文走原来的 /v1/tts 补
+                            self.log("合并接口没带回声音，补要 /v1/tts")
+                            self.speakFallback(turn, lang: spoken)
+                        } else if self.state == .translating {
+                            self.translateLegacy(turn)
+                        }
+                    case .unsupported:
+                        guard self.state == .translating else { return }
+                        self.log("后端不支持 /v1/speak，改走分开翻译")
+                        self.translateLegacy(turn)
+                    case .failedBeforeTranslation(let error):
+                        guard self.state == .translating else { return }
+                        if attempt < 3, AsrSession.isNetworkGlitch(error) {
+                            self.log("合并请求没要回来（\(error.localizedDescription)），再试一次")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                                guard let self = self, self.current === turn, self.state == .translating else { return }
+                                self.translate(turn, attempt: attempt + 1)
+                            }
+                            return
+                        }
+                        self.log("合并请求失败（\(error.localizedDescription)），改走分开翻译")
+                        self.translateLegacy(turn)
+                    }
+                }
+            })
+    }
+
+    /// 这一回合要播的语言：我说按设置，对方说中文；不能和源语言相同（/v1/speak 会过滤掉源语言）
+    private func spokenLang(for turn: Turn) -> String {
+        if turn.who == .them { return "zh" }
+        let preferred = spokenLanguage()
+        if preferred != turn.source { return preferred }
+        return preferred == "en" ? "ms" : "en"
+    }
+
+    /// 老两步：POST /v1/translate 拿译文 → 再 /v1/tts 要声音（老后端或 /v1/speak 不可用时的回退）
+    private func translateLegacy(_ turn: Turn) {
         let terms = Settings.shared.model.termsEnabled
         let targets = turn.who == .me ? ["en", "ms"] : ["zh"]
         Backend.shared.translate(text: turn.text, source: turn.source, targets: targets, terms: terms) { [weak self] result in
@@ -601,6 +672,26 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                 }
             }
         }
+    }
+
+    /// 已经有译文、只缺声音（合并接口没带回音频时）：用译文走原来的 /v1/tts
+    private func speakFallback(_ turn: Turn, lang: String) {
+        let terms = Settings.shared.model.termsEnabled
+        let text: String
+        if turn.who == .me {
+            text = turn.translations[lang] ?? turn.translations["ms"] ?? turn.translations["en"] ?? ""
+        } else {
+            text = turn.translations["zh"] ?? ""
+        }
+        guard !text.isEmpty else {
+            log("没有可读的译文")
+            setState(.idle)
+            settleBluetoothStandby()
+            return
+        }
+        turn.spokenLang = lang
+        setState(.speaking)
+        requestSpeech(text: text, lang: lang, terms: terms, turn: turn, attempt: 1)
     }
 
     /// 我说的话读“对方语言”那一种；对方说的话读中文

@@ -209,7 +209,12 @@ final class AsrSession {
             guard !ready, !finished else { return }
             ready = true
             guardTimer?.cancel()
-            sendRaw(.string(#"{"type":"start"}"#))
+            if continuous {
+                sendRaw(.string(#"{"type":"start"}"#))
+            } else {
+                // 手动模式一句一次会话：句中停顿放宽到 1.2 秒，不然后端录音器 0.55 秒就把一句切成两段
+                sendRaw(.string(#"{"type":"start","postSpeechSilenceDuration":1.2}"#))
+            }
             startDrain()
             if continuous {
                 startPing()
@@ -605,6 +610,175 @@ final class Backend {
             return .failed(BackendError.http(code, String(data: data, encoding: .utf8) ?? ""))
         }
         return .ok(data)
+    }
+
+    // MARK: - 合并接口 /v1/speak（一次公网往返：先回译文，紧接着回音频）
+
+    /// 合并接口第 1 行/整包里的译文
+    struct SpeakTranslation {
+        let source: String
+        let translations: [String: String]
+    }
+
+    /// 合并接口的最终结果；老后端/异常时调用方据此回退到 /v1/translate + /v1/tts，不丢内容
+    enum SpeakOutcome {
+        case unsupported                      // 后端没有 /v1/speak（≤1.5.8）或响应不是预期格式 → 走老两步
+        case completed                        // 译文 + 音频都拿到了
+        case noAudio                          // 译文拿到了，但音频缺失/流断了/解码失败 → 用译文补 /v1/tts
+        case failedBeforeTranslation(Error)   // 还没拿到译文就失败
+    }
+
+    /// 翻译 + 朗读合并请求：`stream:true` 时后端按 NDJSON 分两行回——第 1 行译文、第 2 行音频（base64）。
+    /// 第 1 行一到就回调 onTranslations（可先上屏），第 2 行到了解码后回调 onAudio；
+    /// 最后用 done 告知完整结果，老后端/断流/无音频时由调用方回退老流程。
+    @discardableResult
+    func speak(text: String, source: String, targets: [String], spoken: [String],
+               voices: [String: String], rates: [String: Int], terms: Bool, ttsTerms: Bool,
+               normalize: Bool, timeout: TimeInterval = 25,
+               onTranslations: @escaping (SpeakTranslation) -> Void,
+               onAudio: @escaping (String, Data) -> Void,
+               done: @escaping (SpeakOutcome) -> Void) -> Task<Void, Never>? {
+        let body: [String: Any] = [
+            "text": text,
+            "source": source,
+            "segmentId": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "terms": terms,
+            "targets": targets,
+            "spoken": spoken,
+            "voices": voices,
+            "rates": rates,
+            "format": "mp3",
+            "normalize": normalize,
+            "ttsTerms": ttsTerms,
+            "stream": true,
+        ]
+        guard let request = authorizedRequest("/v1/speak", method: "POST", body: body, timeout: timeout) else {
+            DispatchQueue.main.async { done(.failedBeforeTranslation(BackendError.notConfigured)) }
+            return nil
+        }
+        return Task { [weak self] in
+            guard let self = self else { return }
+            await self.runSpeak(request: request, spoken: spoken,
+                                onTranslations: onTranslations, onAudio: onAudio, done: done)
+        }
+    }
+
+    private func runSpeak(request: URLRequest, spoken: [String],
+                          onTranslations: @escaping (SpeakTranslation) -> Void,
+                          onAudio: @escaping (String, Data) -> Void,
+                          done: @escaping (SpeakOutcome) -> Void) async {
+        var gotTranslations = false
+        var gotAudio = false
+        var finished = false
+        func finish(_ outcome: SpeakOutcome) {
+            guard !finished else { return }
+            finished = true
+            done(outcome)
+        }
+        // 一条 NDJSON 行：译文行 / 音频行
+        func handleLine(_ line: String) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            if (obj["ok"] as? Bool) == false { return }
+            if let source = obj["source"] as? String,
+               let translations = obj["translations"] as? [String: String] {
+                gotTranslations = true
+                onTranslations(SpeakTranslation(source: source, translations: translations))
+            }
+            if let audios = obj["audios"] as? [String: Any] {
+                let keys = spoken.filter { audios[$0] != nil } + audios.keys.filter { !spoken.contains($0) }
+                for lang in keys {
+                    guard let entry = audios[lang] as? [String: Any],
+                          let b64 = entry["base64"] as? String,
+                          let audioData = Data(base64Encoded: b64), !audioData.isEmpty else { continue }
+                    gotAudio = true
+                    onAudio(lang, audioData)
+                    break
+                }
+            }
+        }
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                finish(.unsupported)
+                return
+            }
+            let status = http.statusCode
+            if status == 404 || status == 405 || status == 501 {
+                // 老后端（≤1.5.8）没有 /v1/speak
+                finish(.unsupported)
+                return
+            }
+            guard (200..<300).contains(status) else {
+                var raw = Data()
+                for try await byte in bytes {
+                    raw.append(byte)
+                    if raw.count >= 8192 { break }
+                }
+                let msg = String(data: raw, encoding: .utf8) ?? ""
+                finish(.failedBeforeTranslation(BackendError.http(status, msg)))
+                return
+            }
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if contentType.contains("ndjson") {
+                for try await line in bytes.lines {
+                    handleLine(line)
+                }
+            } else {
+                // 整包 JSON（后端 stream 不生效或老版本）或者别的响应
+                var raw = Data()
+                for try await byte in bytes {
+                    raw.append(byte)
+                    if raw.count > 8 * 1024 * 1024 { break }
+                }
+                if let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] {
+                    if (obj["ok"] as? Bool) == false {
+                        let message = (obj["error"] as? String) ?? "朗读失败"
+                        finish(.failedBeforeTranslation(BackendError.server(message)))
+                        return
+                    }
+                    if let source = obj["source"] as? String,
+                       let translations = obj["translations"] as? [String: String] {
+                        gotTranslations = true
+                        onTranslations(SpeakTranslation(source: source, translations: translations))
+                    }
+                    if let audios = obj["audios"] as? [String: Any] {
+                        let keys = spoken.filter { audios[$0] != nil } + audios.keys.filter { !spoken.contains($0) }
+                        for lang in keys {
+                            guard let entry = audios[lang] as? [String: Any],
+                                  let b64 = entry["base64"] as? String,
+                                  let audioData = Data(base64Encoded: b64), !audioData.isEmpty else { continue }
+                            gotAudio = true
+                            onAudio(lang, audioData)
+                            break
+                        }
+                    }
+                    if gotTranslations {
+                        finish(gotAudio ? .completed : .noAudio)
+                    } else {
+                        finish(.unsupported)
+                    }
+                } else {
+                    finish(gotTranslations ? (gotAudio ? .completed : .noAudio) : .unsupported)
+                }
+            }
+            if !finished {
+                if gotTranslations {
+                    finish(gotAudio ? .completed : .noAudio)
+                } else {
+                    finish(.failedBeforeTranslation(BackendError.server("朗读返回的格式不对")))
+                }
+            }
+        } catch is CancellationError {
+            finish(gotTranslations ? (gotAudio ? .completed : .noAudio) : .failedBeforeTranslation(CancellationError()))
+        } catch {
+            if gotTranslations {
+                finish(gotAudio ? .completed : .noAudio)
+            } else {
+                finish(.failedBeforeTranslation(error))
+            }
+        }
     }
 
     /// 预热：翻译模型和合成引擎第一次干活要现场准备（合成首句约 10 秒）。

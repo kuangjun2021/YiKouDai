@@ -358,7 +358,83 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 翻译 / 朗读
 
+    /// 合并接口 /v1/speak：第 1 行译文先上屏，声音随后到；老后端/无音频回退老两步
     private func translate(_ turn: Turn, attempt: Int = 1) {
+        let settings = Settings.shared.model
+        let terms = settings.termsEnabled
+        let started = Date().timeIntervalSince1970
+        let spoken = turn.target
+        Backend.shared.speak(
+            text: turn.text, source: turn.source, targets: [turn.target], spoken: [spoken],
+            voices: [spoken: AutoEngine.voice(for: spoken)], rates: [spoken: AutoEngine.rate(for: spoken)],
+            terms: terms, ttsTerms: terms, normalize: settings.loudBoost,
+            onTranslations: { [weak self] tr in
+                DispatchQueue.main.async {
+                    guard let self = self, self.listening, self.current === turn else { return }
+                    let text = tr.translations[turn.target] ?? ""
+                    guard !text.isEmpty else {
+                        self.notice = "后端没有返回译文"
+                        self.onNotice?()
+                        self.restore(.listening)
+                        return
+                    }
+                    let cost = Date().timeIntervalSince1970 - started
+                    self.log(String(format: "译文（%.1f 秒）：%@", cost, text))
+                    turn.translation = text
+                    self.onTurnsChange?()
+                    if self.state == .translating {
+                        self.state = .speaking
+                        self.onStateChange?()
+                    }
+                }
+            },
+            onAudio: { [weak self] _, data in
+                DispatchQueue.main.async {
+                    guard let self = self, self.listening, self.current === turn,
+                          self.state == .speaking || self.state == .translating else { return }
+                    self.log(String(format: "声音合成（合并接口，%.1f 秒），开始播放", Date().timeIntervalSince1970 - started))
+                    turn.audio = data
+                    self.onTurnsChange?()
+                    self.play(data, restore: .listening)
+                }
+            },
+            done: { [weak self] outcome in
+                DispatchQueue.main.async {
+                    guard let self = self, self.listening, self.current === turn else { return }
+                    switch outcome {
+                    case .completed:
+                        break
+                    case .noAudio:
+                        guard self.state == .speaking || self.state == .translating else { return }
+                        if !turn.translation.isEmpty {
+                            self.log("合并接口没带回声音，补要 /v1/tts")
+                            self.requestSpeech(turn, text: turn.translation, terms: terms, started: started, attempt: 1)
+                        } else {
+                            self.translateLegacy(turn)
+                        }
+                    case .unsupported:
+                        guard self.state == .translating || self.state == .speaking else { return }
+                        self.log("后端不支持 /v1/speak，改走分开翻译")
+                        self.translateLegacy(turn)
+                    case .failedBeforeTranslation(let error):
+                        guard self.state == .translating || self.state == .speaking else { return }
+                        if attempt < 3, AsrSession.isNetworkGlitch(error) {
+                            self.log("合并请求没要回来（\(error.localizedDescription)），再试一次")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                                guard let self = self, self.listening, self.current === turn else { return }
+                                self.translate(turn, attempt: attempt + 1)
+                            }
+                            return
+                        }
+                        self.log("合并请求失败（\(error.localizedDescription)），改走分开翻译")
+                        self.translateLegacy(turn)
+                    }
+                }
+            })
+    }
+
+    /// 老两步：POST /v1/translate 拿译文 → 再 /v1/tts 要声音（老后端或 /v1/speak 不可用时的回退）
+    private func translateLegacy(_ turn: Turn, attempt: Int = 1) {
         let terms = Settings.shared.model.termsEnabled
         let started = Date().timeIntervalSince1970
         Backend.shared.translate(text: turn.text, source: turn.source,
@@ -372,7 +448,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                         self.log("翻译没要回来（\(error.localizedDescription)），再试一次")
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                             guard let self = self, self.listening, self.current === turn else { return }
-                            self.translate(turn, attempt: attempt + 1)
+                            self.translateLegacy(turn, attempt: attempt + 1)
                         }
                         return
                     }
@@ -535,8 +611,10 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     private func handlePacket(_ data: Data) {
         guard listening else { return }
-        // 朗读时喇叭的声音会被麦克风录进去：这一段不传麦克风音频，改传等长静音保持连接
-        if state == .speaking {
+        // 朗读时喇叭的声音会被麦克风录进去：这一段不传麦克风音频，改传等长静音保持连接。
+        // 注意按 isPlaying 判断而不是 state == .speaking：译文先上屏后状态就进 .speaking 等声音，
+        // 那时还没出声，麦克风音频要照常上传
+        if isPlaying {
             session?.sendAudio(Capture.silentPacket(like: data))
             return
         }
