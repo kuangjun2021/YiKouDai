@@ -617,7 +617,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                     guard let self = self, self.current === turn else { return }
                     switch outcome {
                     case .completed:
-                        break
+                        if self.state == .translating {
+                            // 只有音频行、没收到译文行（协议异常）：保险起见走老两步
+                            self.log("合并响应缺少译文，改走分开翻译")
+                            self.translateLegacy(turn)
+                        }
                     case .noAudio:
                         if self.state == .speaking {
                             // 译文已上屏但没带回声音：用译文走原来的 /v1/tts 补
@@ -632,7 +636,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                         self.translateLegacy(turn)
                     case .failedBeforeTranslation(let error):
                         guard self.state == .translating else { return }
-                        if attempt < 3, AsrSession.isNetworkGlitch(error) {
+                        if attempt < 3, AsrSession.isQuickNetworkGlitch(error) {
                             self.log("合并请求没要回来（\(error.localizedDescription)），再试一次")
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                                 guard let self = self, self.current === turn, self.state == .translating else { return }

@@ -383,6 +383,12 @@ final class AsrSession {
         return false
     }
 
+    /// 快速返回的网络抖动（握手失败、连接被丢等）；超时不在此列——超时了再反复重试会拖很久
+    static func isQuickNetworkGlitch(_ error: Error) -> Bool {
+        if let urlError = error as? URLError, urlError.code == .timedOut { return false }
+        return isNetworkGlitch(error)
+    }
+
     private func fail(_ error: Error) {
         guard !finished else { return }
         // 一句一次会话（手动模式）还没连上就断了（走代理时握手经常失败一下）：隔 0.3/0.6 秒再连，最多 3 次，不报失败

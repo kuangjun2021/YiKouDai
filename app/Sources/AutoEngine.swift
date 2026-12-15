@@ -403,7 +403,11 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                     guard let self = self, self.listening, self.current === turn else { return }
                     switch outcome {
                     case .completed:
-                        break
+                        if self.state == .translating && turn.translation.isEmpty {
+                            // 只有音频行、没收到译文行（协议异常）：走老两步
+                            self.log("合并响应缺少译文，改走分开翻译")
+                            self.translateLegacy(turn)
+                        }
                     case .noAudio:
                         guard self.state == .speaking || self.state == .translating else { return }
                         if !turn.translation.isEmpty {
@@ -418,7 +422,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                         self.translateLegacy(turn)
                     case .failedBeforeTranslation(let error):
                         guard self.state == .translating || self.state == .speaking else { return }
-                        if attempt < 3, AsrSession.isNetworkGlitch(error) {
+                        if attempt < 3, AsrSession.isQuickNetworkGlitch(error) {
                             self.log("合并请求没要回来（\(error.localizedDescription)），再试一次")
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                                 guard let self = self, self.listening, self.current === turn else { return }
@@ -567,6 +571,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             restore(back)
             return
         }
+        // 译文已上屏、声音还在路上（state == .speaking 但还没出声）：等当前声音，别拿上一句来放
+        if state == .speaking { return }
         guard let turn = turns.last(where: { $0.audio != nil }), let data = turn.audio else { return }
         let back: State = (state == .ready || state == .paused) ? state : .listening
         play(data, restore: back)
