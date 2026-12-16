@@ -337,13 +337,30 @@ final class Capture {
         makePacket([Int16](repeating: 0, count: sampleCount(ofPacket: packet)))
     }
 
-    /// 把攒着不够一包的尾巴（最多 100 毫秒）交出来。说完那一刻调用，最后一个字才不会卡在半包里
+    /// 把攒着不够一包的尾巴（最多 100 毫秒）交出来。说完那一刻调用，最后一个字才不会卡在半包里。
+    /// 开了 RNNoise 时它手里还压着约 160ms 前瞻缓冲，先把这段放出来再取尾巴
     func takePartialPacket() -> Data? {
         queue.sync { () -> Data? in
-            guard active, !frame.isEmpty else { return nil }
+            guard active else { return nil }
+            if let denoiser = denoiser {
+                appendLocked(denoiser.flush())
+            }
+            guard !frame.isEmpty else { return nil }
             let chunk = frame
             frame.removeAll(keepingCapacity: true)
             return Self.makePacket(chunk)
+        }
+    }
+
+    /// 开了 RNNoise 时它晚 160ms 吐音频：自动模式朗读结束时调一下，
+    /// 把前瞻缓冲里录进去的喇叭余音丢掉，别在朗读刚结束时又当成说话传上去
+    func dropDenoiseBuffered() {
+        queue.async { [weak self] in
+            guard let self = self, let denoiser = self.denoiser else { return }
+            denoiser.dropBuffered()
+            self.pending.removeAll()
+            self.frame.removeAll()
+            self.pos = 0
         }
     }
 
@@ -391,26 +408,31 @@ final class Capture {
         queue.async { [weak self] in
             guard let self = self, self.active else { return }
             let processed = self.denoiser?.process(mono) ?? mono
-            guard !processed.isEmpty else { return }
-            // 电平按 20 毫秒一小块算：本地断句要细；蓝牙 16k 输入时一次回调就是 128 毫秒，太粗
-            let step = max(1, Int(self.inRate * 0.02))
-            var start = 0
-            while start < processed.count {
-                let end = min(processed.count, start + step)
-                var sum: Float = 0
-                for k in start..<end {
-                    sum += processed[k] * processed[k]
-                }
-                self.onLevel?((sum / Float(end - start)).squareRoot())
-                start = end
+            self.appendLocked(processed)
+        }
+    }
+
+    /// 把处理后的输入采样算电平、重采样、攒成 100 毫秒一包（必须在 queue 上调用）
+    private func appendLocked(_ processed: [Float]) {
+        guard !processed.isEmpty else { return }
+        // 电平按 20 毫秒一小块算：本地断句要细；蓝牙 16k 输入时一次回调就是 128 毫秒，太粗
+        let step = max(1, Int(inRate * 0.02))
+        var start = 0
+        while start < processed.count {
+            let end = min(processed.count, start + step)
+            var sum: Float = 0
+            for k in start..<end {
+                sum += processed[k] * processed[k]
             }
-            self.frame.append(contentsOf: self.toUpload(self.resampleTo16k(processed)))
-            let size = self.packetSamples
-            while self.frame.count >= size {
-                let chunk = Array(self.frame[0..<size])
-                self.frame.removeFirst(size)
-                self.onPacket?(Self.makePacket(chunk))
-            }
+            onLevel?((sum / Float(end - start)).squareRoot())
+            start = end
+        }
+        frame.append(contentsOf: toUpload(resampleTo16k(processed)))
+        let size = packetSamples
+        while frame.count >= size {
+            let chunk = Array(frame[0..<size])
+            frame.removeFirst(size)
+            onPacket?(Self.makePacket(chunk))
         }
     }
 

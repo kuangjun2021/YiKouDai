@@ -1780,7 +1780,7 @@ final class MicController: UIViewController {
             self.updateInputStatus()
         }, for: .valueChanged)
         stack.addArrangedSubview(denoiseRow)
-        stack.addArrangedSubview(makeLabel("只对 48k 麦克风生效；会多耗一点电。先开这个在车间试，下一句开始生效。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("只对 48k 麦克风生效；会多耗一点电、约多 0.15 秒延迟。先开这个在车间试，下一句开始生效。", size: 13, color: .ykMuted))
 
         let uploadRow = UIStackView()
         uploadRow.axis = .horizontal

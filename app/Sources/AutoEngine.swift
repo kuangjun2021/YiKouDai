@@ -550,6 +550,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             player.stop()
+            Capture.shared.dropDenoiseBuffered()
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.onPlayingChange?(false)
@@ -565,6 +566,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             player = nil
             speechGuard?.cancel(); speechGuard = nil
             isPlaying = false
+            Capture.shared.dropDenoiseBuffered()
             let back = replayRestore ?? .listening
             replayRestore = nil
             onPlayingChange?(false)
@@ -585,6 +587,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
+            Capture.shared.dropDenoiseBuffered()
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.onPlayingChange?(false)
@@ -598,6 +601,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.player = nil
             self.isPlaying = false
             self.speechGuard?.cancel(); self.speechGuard = nil
+            Capture.shared.dropDenoiseBuffered()
             let back = self.replayRestore ?? .listening
             self.replayRestore = nil
             self.notice = "声音解码失败"
