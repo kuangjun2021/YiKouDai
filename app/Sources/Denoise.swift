@@ -21,6 +21,8 @@ final class RNNoiseDenoiser {
     }
     private var frames: [Frame] = []
     private var inSpeech = false
+    /// VAD 刚确认说话后，RNNoise 自己的增益还要 2 帧才完全爬上来（实测），这 3 帧也用原声
+    private var onsetDryRemaining = 0
     /// 前瞻帧数：16 帧 = 160ms（实测 VAD 确认最多约 140ms，留一点余量）
     private let lookback = 16
 
@@ -47,6 +49,7 @@ final class RNNoiseDenoiser {
         pendingInput.removeAll(keepingCapacity: true)
         frames.removeAll(keepingCapacity: true)
         inSpeech = false
+        onsetDryRemaining = 0
         guard let old = state else { return }
         ykd_rnnoise_destroy(old)
         state = ykd_rnnoise_create()
@@ -74,10 +77,16 @@ final class RNNoiseDenoiser {
                     frames[i].useDry = true
                 }
                 inSpeech = true
+                onsetDryRemaining = 3
             } else if vad < 0.2 {
                 inSpeech = false
             }
-            frames.append(Frame(dry: dry, wet: wet, useDry: false))
+            var useDry = false
+            if onsetDryRemaining > 0 {
+                useDry = true
+                onsetDryRemaining -= 1
+            }
+            frames.append(Frame(dry: dry, wet: wet, useDry: useDry))
             // 始终留 lookback 帧在手里，等 VAD 确认后决定要不要换回原始声音
             while frames.count > lookback {
                 let f = frames.removeFirst()
@@ -108,5 +117,6 @@ final class RNNoiseDenoiser {
         pendingInput.removeAll(keepingCapacity: true)
         frames.removeAll(keepingCapacity: true)
         inSpeech = false
+        onsetDryRemaining = 0
     }
 }
