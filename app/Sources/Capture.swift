@@ -11,6 +11,9 @@ final class Capture {
     private var hot = false
     /// 当前这一句是否在收音频；待命时引擎照转，但音频直接丢掉
     private var active = false
+    /// 提示音播放期间要抹成静音的音频时间窗（uptime 秒）：提示音照放，只是不让“嘀”声进识别音频
+    private var cueStart: Double = 0
+    private var cueEnd: Double = 0
     private var channel = 0
     private var inRate: Double = 16000
     private var inChannels: AVAudioChannelCount = 1
@@ -246,8 +249,8 @@ final class Capture {
         inRate = Double(format.sampleRate)
         inChannels = format.channelCount
         queue.sync { refreshDenoiserLocked() }
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            self?.handle(buffer)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
+            self?.handle(buffer, when: when)
         }
         engine.prepare()
         do {
@@ -369,6 +372,15 @@ final class Capture {
         queue.sync { refreshDenoiserLocked() }
     }
 
+    /// 开始提示音播放前调用：从现在起（算上当前输出延迟）到提示音放完，采集到的采样换成同样长的静音。
+    /// 和电脑版一样：提示音照常给耳朵听，但不能混进送到后端的识别音频里
+    func gateCue(seconds: TimeInterval) {
+        let latency = max(0, min(0.3, AVAudioSession.sharedInstance().outputLatency))
+        let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+        cueStart = now + latency
+        cueEnd = cueStart + max(0, seconds) + 0.01
+    }
+
     private func refreshDenoiserLocked() {
         if Settings.shared.model.denoiseMode == "rnnoise", abs(inRate - 48_000) < 1 {
             if denoiser == nil { denoiser = RNNoiseDenoiser() }
@@ -394,7 +406,7 @@ final class Capture {
         }
     }
 
-    private func handle(_ buffer: AVAudioPCMBuffer) {
+    private func handle(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) {
         guard active else { return }
         guard let channels = buffer.floatChannelData else { return }
         let n = Int(buffer.frameLength)
@@ -404,6 +416,26 @@ final class Capture {
         var mono = [Float](repeating: 0, count: n)
         for i in 0..<n {
             mono[i] = ptr[i]
+        }
+        // 提示音播放期间录到的采样换成静音（按缓冲时间戳样本级抹掉，不改长度）
+        if cueEnd > cueStart {
+            let rate = max(1, inRate)
+            let base: Double
+            if when.isHostTimeValid {
+                base = AVAudioTime.seconds(forHostTime: when.hostTime)
+            } else {
+                base = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 - Double(n) / rate
+            }
+            let sampleDur = 1.0 / rate
+            let a = max(base, cueStart)
+            let b = min(base + Double(n) * sampleDur, cueEnd)
+            if b > a {
+                let i0 = max(0, Int((a - base) / sampleDur))
+                let i1 = min(n, Int(((b - base) / sampleDur).rounded(.up)))
+                if i0 < i1 {
+                    for i in i0..<i1 { mono[i] = 0 }
+                }
+            }
         }
         queue.async { [weak self] in
             guard let self = self, self.active else { return }
@@ -474,6 +506,20 @@ final class Capture {
 
     private static func toInt16(_ v: Float) -> Int16 {
         Int16(max(-1.0, min(1.0, Double(v))) * 32767)
+    }
+
+    /// 生成一段纯静音包（和实时音频同格式同采样率，每包最多 100 毫秒，遵守后端包大小规矩）
+    static func silencePackets(seconds: Double) -> [Data] {
+        let rate = currentUploadRate()
+        var remaining = Int((max(0, seconds) * Double(rate)).rounded())
+        let chunk = 100 * rate / 1000
+        var packets: [Data] = []
+        while remaining > 0 {
+            let n = min(chunk, remaining)
+            packets.append(makePacket([Int16](repeating: 0, count: n)))
+            remaining -= n
+        }
+        return packets
     }
 
     /// 后端要的包：4 字节小端的说明长度 + JSON 说明 + 音频

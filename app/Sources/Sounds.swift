@@ -26,6 +26,11 @@ final class SoundBoard {
 
     // MARK: - 播放
 
+    /// 提示音本来有多长（秒）：给录音门控用，播放这段时间采集的采样要换成静音
+    func duration(of tone: Tone) -> TimeInterval {
+        players[tone]?.duration ?? 0
+    }
+
     /// 在主线程调用。completion 在声音放完后回主线程
     func play(_ tone: Tone, completion: (() -> Void)? = nil) {
         guard let player = players[tone] else {

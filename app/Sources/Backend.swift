@@ -133,6 +133,13 @@ final class AsrSession {
         }
     }
 
+    /// 手动模式在开头/结尾补一段纯静音（电脑版同款，每包最多 100 毫秒）
+    func sendSilence(seconds: Double) {
+        for packet in Capture.silencePackets(seconds: seconds) {
+            sendAudio(packet)
+        }
+    }
+
     /// 说完了：把攒着的音频发完，再发 stop；已经切好段就直接交卷
     func finish() {
         onQueue { s in
@@ -212,10 +219,9 @@ final class AsrSession {
             if continuous {
                 sendRaw(.string(#"{"type":"start"}"#))
             } else {
-                // 手动模式一句一次会话：把后端“静音多久算说完”的阈值放到上限 5 秒，
-                // 尽量让一轮话留在同一次录音里，少被中间停顿切成多段（长句超过 20 秒仍会被强制切段，
-                // 由收尾握手把多段 final 收齐）
-                sendRaw(.string(#"{"type":"start","postSpeechSilenceDuration":5.0}"#))
+                // 手动模式一句一次会话：和电脑版一致，静音 1.2 秒算这一段说完；
+                // 长句被切多段时由收尾握手（每段 final 后再发 stop、turn_end 结束）把多段收齐
+                sendRaw(.string(#"{"type":"start","postSpeechSilenceDuration":1.2}"#))
             }
             startDrain()
             if continuous {
