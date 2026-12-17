@@ -212,8 +212,10 @@ final class AsrSession {
             if continuous {
                 sendRaw(.string(#"{"type":"start"}"#))
             } else {
-                // 手动模式一句一次会话：句中停顿放宽到 1.2 秒，不然后端录音器 0.55 秒就把一句切成两段
-                sendRaw(.string(#"{"type":"start","postSpeechSilenceDuration":1.2}"#))
+                // 手动模式一句一次会话：把后端“静音多久算说完”的阈值放到上限 5 秒，
+                // 尽量让一轮话留在同一次录音里，少被中间停顿切成多段（长句超过 20 秒仍会被强制切段，
+                // 由收尾握手把多段 final 收齐）
+                sendRaw(.string(#"{"type":"start","postSpeechSilenceDuration":5.0}"#))
             }
             startDrain()
             if continuous {
@@ -238,8 +240,13 @@ final class AsrSession {
             if !text.isEmpty {
                 segments.append((text: text, language: language, probability: probability))
             }
-            // 用户已经按结束了：这就是最后一段，交卷
-            if stopping { complete() }
+            if stopping {
+                // 一轮里后端可能切出多段（停顿、超过 20 秒被强制切段，或收尾时还有排队中的录音）：
+                // 收到一段后再发一次 stop；后端确认没有待转录内容时会回 turn_end，那时才算真正结束。
+                // 以前收到第一个 final 就交卷并关连接，后面的段会整段丢掉
+                sendRaw(.string(#"{"type":"stop"}"#))
+                arm(6.0, "识别") { $0.complete() }
+            }
         case "warning":
             if continuous {
                 onWarning?(obj["message"] as? String ?? "识别服务警告")

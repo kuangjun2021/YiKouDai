@@ -465,23 +465,31 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         current = turn
         turns.append(turn)
         if turns.count > 50 { turns.removeFirst(turns.count - 50) }
-        setState(listening)
+        // 先只改内部状态：界面刷新（两栏对话区按历史重建）放到开麦之后，
+        // 手快时开头一两个音节才不会漏在界面刷新那段时间里
+        state = listening
         bluetoothStandbyActive = false
 
+        let announce: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            self.onStateChange?(listening)
+            if !self.isDormant { self.publishNowPlaying() }
+        }
         // 蓝牙麦待命时先切回 HFP 并等路由到位（最多 2 秒），再开麦；内置麦立即通过
         let begin: () -> Void = { [weak self] in
             guard let self = self, self.current === turn, self.state == listening else { return }
-            self.log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
-            // 先开麦再响提示音：提示音会被录进去一点，但后端会把开头这声“嘀”忽略（实测）；
-            // 以前等提示音放完才开麦，一触发就说话开头几个字会丢
+            // 先把麦克风开起来（Capture.start 在前、界面刷新在后），再刷新界面、响提示音
             self.openMic(who, turn: turn)
             guard self.current === turn, self.state == listening else { return }
+            self.log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
+            announce()
             // startMe 约 0.09 秒，startThem 两声约 0.29 秒；提示音期间的电平不触发静音计时
             self.toneGuardUntil = Date().timeIntervalSince1970 + (who == .me ? 0.2 : 0.45)
             SoundBoard.shared.play(who == .me ? .startMe : .startThem)
         }
         if usesBluetoothMic {
             log("切回蓝牙麦（HFP）…")
+            announce() // 蓝牙切换最多 2 秒，界面先更新不干等
             Capture.prepareForStart(done: begin)
         } else {
             begin()
@@ -493,13 +501,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         let channel = who == .me ? settings.myChannel : settings.theirChannel
         let session = AsrSession()
         asr = session
-        session.start { [weak self, weak session] result in
-            DispatchQueue.main.async {
-                guard let self = self, let session = session, self.asr === session else { return }
-                self.handleResult(result)
-            }
-        }
         do {
+            // 先开麦（Capture.start 几条语句内把麦克风点着），再去连识别服务；
+            // 连接期间录到的包会排在 AsrSession 的发送队列里，连上后按顺序补发
             try Capture.shared.start(
                 channel: channel,
                 onPacket: { data in session.sendAudio(data) },
@@ -508,6 +512,12 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             log("录音启动失败：\(error.localizedDescription)")
             abort(tone: .error)
             return
+        }
+        session.start { [weak self, weak session] result in
+            DispatchQueue.main.async {
+                guard let self = self, let session = session, self.asr === session else { return }
+                self.handleResult(result)
+            }
         }
         log("麦克风：" + Capture.inputDescription())
     }
