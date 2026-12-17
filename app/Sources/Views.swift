@@ -741,7 +741,6 @@ final class HelpController: UIViewController {
         · 轻点“我说”或“对方说”开始听；说完再点同一个按钮（这时写着“说完了”）就结束。
         · 也可以按住按钮说话，松手就结束（对讲机式）。
         · 手机放口袋、锁屏也能按键，前提是右上角显示“退出”（表示已开启），不是“未开启”。
-        · 说完后一直没声音，到设定的秒数会自动结束；在 设置 首页“静音自动结束”里调，0 = 只能按键结束。
         · 正在听的时候按另一个按钮不会打断这一句。
         """))
 
@@ -775,7 +774,6 @@ final class HelpController: UIViewController {
         stack.addArrangedSubview(section("翻译模式（设置首页）", """
         · 每句手动：每次都要你按了才开始听（默认）。
         · 自动接话：我说完并朗读完，自动接着听对方。
-        · 静音自动结束：说完后静音多少秒自动收尾；0 = 只能按键结束。
         """))
 
         stack.addArrangedSubview(section("自动模式（安静环境）", """
@@ -1003,32 +1001,9 @@ final class SettingsHomeController: UIViewController {
             Settings.shared.save()
         }, for: .valueChanged)
 
-        // 说完后静音多久自动结束；0 = 只能按键结束
-        let silenceValue = makeLabel("", size: 14, color: .ykMuted)
-        let silenceSlider = UISlider()
-        silenceSlider.minimumValue = 0
-        silenceSlider.maximumValue = 15
-        silenceSlider.value = Float(Settings.shared.model.silenceEnd)
-        silenceSlider.minimumTrackTintColor = .ykAccent
-        func refreshSilenceValue() {
-            let seconds = Int(round(silenceSlider.value))
-            silenceValue.text = seconds == 0 ? "不自动结束" : "\(seconds) 秒"
-        }
-        silenceSlider.addAction(UIAction { _ in
-            let seconds = Double(Int(round(silenceSlider.value)))
-            Settings.shared.model.silenceEnd = seconds
-            Settings.shared.save()
-            refreshSilenceValue()
-        }, for: .valueChanged)
-        refreshSilenceValue()
-
         let translateContent = UIStackView(arrangedSubviews: [
             makeRow("翻译模式", modeControl),
             makeLabel("每句手动：只有你按了“我说/对方说”或耳机键才开始听；自动接话：我方读完自动听对方。", size: 13, color: .ykMuted),
-            separator(),
-            makeRow("静音自动结束", silenceValue),
-            silenceSlider,
-            makeLabel("说完后一直没声音，到点自动结束这一句；调到 0 就只按键结束。", size: 13, color: .ykMuted),
         ])
         translateContent.axis = .vertical
         translateContent.spacing = 10

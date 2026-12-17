@@ -57,13 +57,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private var speaker: AVAudioPlayer?
     private var announcer: AVAudioPlayer?
     private var lastTheirLanguage = "ms"
-    /// 提示音会被麦克风录到一点：这段时间内的电平不拿去刷新“静音自动结束”计时，免得一触发就倒计时
-    private var toneGuardUntil: TimeInterval = 0
     private var lastEvent: [Key: Double] = [:]
     private var lastPress: [Key: Double] = [:]
     private var pendingWork: DispatchWorkItem?
-    private var idleWork: DispatchWorkItem?
-    private var silenceWork: DispatchWorkItem?
     private var routeWork: DispatchWorkItem?
     private var speakGuard: DispatchWorkItem?
     private var started = false
@@ -457,7 +453,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             SoundBoard.shared.play(.error)
             return
         }
-        silenceWork?.cancel()
         // 上一回合的识别对象已经用完，先清掉，免得提示音期间点结束时拿到旧连接
         asr = nil
         let listening: State = who == .me ? State.listeningMe : State.listeningThem
@@ -476,23 +471,21 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             if !self.isDormant { self.publishNowPlaying() }
         }
         // 蓝牙麦待命时先切回 HFP 并等路由到位（最多 2 秒），再开麦；内置麦立即通过
-        let begin: () -> Void = { [weak self] in
+        let begin: (Bool) -> Void = { [weak self] needAnnounce in
             guard let self = self, self.current === turn, self.state == listening else { return }
             // 先把麦克风开起来（Capture.start 在前、界面刷新在后），再刷新界面、响提示音
             self.openMic(who, turn: turn)
             guard self.current === turn, self.state == listening else { return }
             self.log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
-            announce()
-            // startMe 约 0.09 秒，startThem 两声约 0.29 秒；提示音期间的电平不触发静音计时
-            self.toneGuardUntil = Date().timeIntervalSince1970 + (who == .me ? 0.2 : 0.45)
+            if needAnnounce { announce() }
             SoundBoard.shared.play(who == .me ? .startMe : .startThem)
         }
         if usesBluetoothMic {
             log("切回蓝牙麦（HFP）…")
-            announce() // 蓝牙切换最多 2 秒，界面先更新不干等
-            Capture.prepareForStart(done: begin)
+            announce() // 蓝牙切换最多 2 秒，界面先更新不干等；begin 里不再重复刷新
+            Capture.prepareForStart { begin(false) }
         } else {
-            begin()
+            begin(true)
         }
     }
 
@@ -507,7 +500,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             try Capture.shared.start(
                 channel: channel,
                 onPacket: { data in session.sendAudio(data) },
-                onLevel: { [weak self] level in DispatchQueue.main.async { self?.feed(level) } })
+                onLevel: { [weak self] level in DispatchQueue.main.async { self?.onLevel?(level) } })
         } catch {
             log("录音启动失败：\(error.localizedDescription)")
             abort(tone: .error)
@@ -522,29 +515,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         log("麦克风：" + Capture.inputDescription())
     }
 
-    private func feed(_ level: Float) {
-        onLevel?(level)
-        guard Date().timeIntervalSince1970 >= toneGuardUntil else { return }
-        // 只用来刷新“说完静音 N 秒自动结束”的计时（设置里可关）；不再用来决定录不录/算不算听到
-        if level > Settings.shared.model.speechThreshold {
-            scheduleSilenceEnd()
-        }
-    }
-
-    /// 说过话以后，静音到设定秒数就自动结束这一句。0 = 不自动结束
-    private func scheduleSilenceEnd() {
-        let seconds = Settings.shared.model.silenceEnd
-        guard seconds > 0 else { return }
-        silenceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.state == .listeningMe || self.state == .listeningThem else { return }
-            self.log("静音 \(Int(seconds)) 秒，自动结束")
-            self.finishListening()
-        }
-        silenceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
-
     /// 屏幕按钮松开（按住说话）：立刻结束这一句，不等双击窗口
     func endTurnNow() {
         pendingWork?.cancel()
@@ -555,8 +525,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 说完了：停录音，等识别结果。有没有听到内容交给后端判断（final 或 turn_end）
     private func finishListening() {
-        idleWork?.cancel()
-        silenceWork?.cancel()
         // 先把攒着不够一包的尾巴（最多半秒）交出去，再停麦，最后一个字不会卡在半包里
         if let tail = Capture.shared.takePartialPacket() { asr?.sendAudio(tail) }
         Capture.shared.stop()
@@ -577,7 +545,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         case .success(let transcription):
             guard let turn = current else { return }
             guard state == .listeningMe || state == .listeningThem || state == .transcribing else { return }
-            idleWork?.cancel()
             Capture.shared.stop()
             let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else {
@@ -848,8 +815,6 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 这一回合不要了：停录音、停识别，回到待命。tone 传 nil 就不出声
     private func abort(tone: SoundBoard.Tone?) {
-        idleWork?.cancel()
-        silenceWork?.cancel()
         if let player = speaker {
             speakGuard?.cancel()
             player.stop()
