@@ -1654,6 +1654,8 @@ final class MicController: UIViewController {
     private var testing = false
     private var testWork: DispatchWorkItem?
     private var peak: Float = 0
+    private let channelInfoLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let channelStack = UIStackView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1693,6 +1695,11 @@ final class MicController: UIViewController {
 
         stack.addArrangedSubview(makeLabel("用哪个麦录入", size: 13, color: .ykMuted))
         stack.addArrangedSubview(listStack)
+        channelInfoLabel.numberOfLines = 0
+        stack.addArrangedSubview(channelInfoLabel)
+        channelStack.axis = .vertical
+        channelStack.spacing = 8
+        stack.addArrangedSubview(channelStack)
         let refreshButton = makeButton("重新查找", size: 17, weight: .medium, radius: 14, height: 48)
         refreshButton.addTarget(self, action: #selector(refresh), for: .touchUpInside)
         stack.addArrangedSubview(refreshButton)
@@ -1845,7 +1852,8 @@ final class MicController: UIViewController {
         }
         for input in options {
             let chosen = picked != nil && picked!.uid == input.uid
-            let channels = input.channels?.count ?? 0
+            var channels = input.channels?.count ?? 0
+            if channels == 0, input.uid == picked?.uid { channels = Capture.pickedChannelCount() }
             let title = (chosen ? "✓  " : "") + input.portName + (channels > 1 ? "（\(channels) 路声音）" : "")
             let button = makeButton(title, size: 17, weight: .medium,
                                     color: chosen ? .ykBg : .ykFg,
@@ -1862,6 +1870,7 @@ final class MicController: UIViewController {
             }, for: .touchUpInside)
             listStack.addArrangedSubview(button)
         }
+        updateChannels()
         let bt = Capture.isBluetoothPort(picked)
         if bt {
             let speakerHint = Settings.shared.model.outputMode == "speaker"
@@ -1893,6 +1902,47 @@ final class MicController: UIViewController {
         }
         updateVolume()
         updateRoute()
+    }
+
+    /// 当前选用麦克风有几路声音：单声道（一拖二混成一路）双方共用这一路；多声道可分别选路
+    private func updateChannels() {
+        channelStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let count = Capture.pickedChannelCount()
+        guard count > 1 else {
+            channelInfoLabel.text = count == 1
+                ? "所选麦克风只有 1 路声音（两只麦混成一路），我说和对方说共用这一路。"
+                : "录音启动后可看到麦克风有几路声音。"
+            return
+        }
+        channelInfoLabel.text = "所选麦克风有 \(count) 路声音，可分别给“我说”和“对方说”各选一路："
+        let settings = Settings.shared.model
+        let mine = min(max(settings.myChannel, 0), count - 1)
+        let theirs = min(max(settings.theirChannel, 0), count - 1)
+        func addRow(_ title: String, _ current: Int, _ save: @escaping (Int) -> Void) {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = 8
+            row.addArrangedSubview(makeLabel(title, size: 14, color: .ykMuted))
+            for i in 0..<count {
+                let chosen = i == current
+                let button = makeButton(chosen ? "✓ 第\(i + 1)路" : "第\(i + 1)路", size: 14, weight: .medium,
+                                        color: chosen ? .ykBg : .ykFg,
+                                        background: chosen ? .ykAccent : .ykCard,
+                                        radius: 10, height: 38)
+                button.addAction(UIAction { [weak self] _ in
+                    save(i)
+                    Settings.shared.save()
+                    Engine.shared.note("\(title)麦克风：第\(i + 1)路")
+                    self?.refresh()
+                }, for: .touchUpInside)
+                row.addArrangedSubview(button)
+            }
+            channelStack.addArrangedSubview(row)
+        }
+        addRow("我说用", mine) { Settings.shared.model.myChannel = $0 }
+        addRow("对方说用", theirs) { Settings.shared.model.theirChannel = $0 }
+        channelStack.addArrangedSubview(makeLabel("自动模式固定用第 1 路。", size: 13, color: .ykMuted))
     }
 
     private func updateVolume() {

@@ -170,8 +170,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         guard Settings.shared.model.allowBluetoothMic else { return false }
         if Capture.selectedIsBluetoothMic { return true }
         if Capture.currentRouteIsBluetoothInput() { return true }
-        let wanted = Settings.shared.model.preferredInputUID.lowercased()
-        return wanted.hasSuffix("-tsco") || wanted.contains("bluetooth")
+        // 待命退回 .playback 后 availableInputs 可能查不到输入；按实际选中的端口类型判断，不猜 UID 字符串
+        return Capture.isBluetoothPort(Capture.pickedInput())
     }
 
     /// 蓝牙麦手动模式待命：退回 A2DP（.playback，不占 HFP 麦）+ 静音保活 + NowPlaying。
@@ -214,7 +214,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             Capture.shared.restartEngine()
             return
         }
+        let wasRunning = Capture.shared.isHotRunning
         applySession()
+        // 切麦克风/改设置时热麦已经在跑：立刻按新输入重装 tap，不用等路由通知那 0.4 秒
+        if wasRunning { Capture.shared.restartEngine() }
     }
 
     /// 设置页“试音 5 秒”：蓝牙麦待命时音频会话是 .playback，试音前临时切回录音会话（HFP）
