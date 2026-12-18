@@ -86,13 +86,13 @@ final class Capture {
             do {
                 try session.setPreferredInput(picked)
             } catch {
-                Engine.shared.note("设置首选麦克风失败（\(picked.portName())）：\(error.localizedDescription)")
+                Engine.shared.note("设置首选麦克风失败（\(picked.portName)）：\(error.localizedDescription)")
             }
             // 设置完核对一次：路由要半拍才落到位时记一条诊断，方便换麦排查
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 let cur = AVAudioSession.sharedInstance().currentRoute.inputs.first
                 if let cur = cur, cur.uid != picked.uid {
-                    Engine.shared.note("首选麦克风没生效：想用 \(picked.portName())，系统当前 \(cur.portName())")
+                    Engine.shared.note("首选麦克风没生效：想用 \(picked.portName)，系统当前 \(cur.portName)")
                 }
             }
         }
@@ -146,7 +146,7 @@ final class Capture {
     static func selectInput(_ input: AVAudioSessionPortDescription) {
         Settings.shared.model.preferredInputUID = input.uid
         Settings.shared.save()
-        Engine.shared.note("选用麦克风：\(input.portName())")
+        Engine.shared.note("选用麦克风：\(input.portName)")
         setupSession()
     }
 
