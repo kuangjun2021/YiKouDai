@@ -13,6 +13,8 @@ final class Settings {
         var clientName = "yikoudai"
         // 用户在“麦克风”页点过的那个设备；没点过就是空串，由 App 自动挑
         var preferredInputUID = ""
+        // 记住那个设备的名字：蓝牙麦待命的 .playback 会话下系统不暴露输入，界面仍能显示选的是哪个
+        var preferredInputName = ""
         // 一拖二无线麦到货后用：两只麦各占一路，我是第几路、对方是第几路（从 0 数）
         var myChannel = 0
         var theirChannel = 1
@@ -61,6 +63,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .apiKey) { apiKey = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .clientName) { clientName = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .preferredInputUID) { preferredInputUID = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .preferredInputName) { preferredInputName = v }
             if let v = try c.decodeIfPresent(Int.self, forKey: .myChannel) { myChannel = v }
             if let v = try c.decodeIfPresent(Int.self, forKey: .theirChannel) { theirChannel = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .termsEnabled) { termsEnabled = v }

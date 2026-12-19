@@ -67,6 +67,9 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private(set) var isDormant = false
     /// 蓝牙麦手动模式：空闲时是否已退回 A2DP 媒体待命（等单击耳机键；下一句开始再切回 HFP 麦）
     private var bluetoothStandbyActive = false
+    /// 设置页显示用：现在选的是不是蓝牙麦、是否在蓝牙媒体待命
+    var bluetoothMicSelected: Bool { usesBluetoothMic }
+    var isBluetoothStandby: Bool { bluetoothStandbyActive }
     /// 人在自动模式页时手动引擎整体让位：媒体键不唤醒手动，转给自动模式处理
     var suspendedForAuto = false
     /// 自动模式把“播放/暂停”接过去了；置 nil 表示手动引擎自己处理

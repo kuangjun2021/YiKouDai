@@ -1,5 +1,6 @@
 import UIKit
 import AVFoundation
+import AVKit
 import MediaPlayer
 
 extension UIColor {
@@ -1633,7 +1634,7 @@ final class GestureController: UIViewController {
 
 // MARK: - 麦克风
 
-final class MicController: UIViewController {
+final class MicController: UIViewController, AVRoutePickerViewDelegate {
     private let currentLabel = makeLabel("", size: 15, color: .ykFg)
     private let actualLabel = makeLabel("", size: 13, color: .ykMuted)
     private let rateLabel = makeLabel("", size: 13, color: .ykMuted)
@@ -1656,6 +1657,7 @@ final class MicController: UIViewController {
     private var peak: Float = 0
     private let channelInfoLabel = makeLabel("", size: 13, color: .ykMuted)
     private let channelStack = UIStackView()
+    private let routePicker = AVRoutePickerView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1711,6 +1713,23 @@ final class MicController: UIViewController {
 
         stack.addArrangedSubview(makeLabel("从哪放声音", size: 13, color: .ykMuted))
         stack.addArrangedSubview(outputStack)
+        stack.addArrangedSubview(makeLabel("选择输出设备（系统列表：蓝牙音箱 / 耳机 / 扬声器…）", size: 13, color: .ykMuted))
+        let pickerRow = UIStackView()
+        pickerRow.axis = .horizontal
+        pickerRow.alignment = .center
+        pickerRow.spacing = 12
+        pickerRow.addArrangedSubview(makeLabel("系统输出选择", size: 15, color: .ykFg))
+        routePicker.backgroundColor = .ykCard
+        routePicker.layer.cornerRadius = 14
+        routePicker.tintColor = .ykFg
+        routePicker.activeTintColor = .ykAccent
+        routePicker.prioritizesVideoDevices = false
+        routePicker.delegate = self
+        routePicker.translatesAutoresizingMaskIntoConstraints = false
+        routePicker.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        routePicker.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        pickerRow.addArrangedSubview(routePicker)
+        stack.addArrangedSubview(pickerRow)
         stack.addArrangedSubview(routeLabel)
         stack.addArrangedSubview(makeLabel("系统音量（上面这条外放通道）", size: 13, color: .ykMuted))
         let volumeHolder = UIView()
@@ -1798,7 +1817,7 @@ final class MicController: UIViewController {
         }, for: .touchUpInside)
         stack.addArrangedSubview(speechButton)
         stack.addArrangedSubview(outTestLabel)
-        stack.addArrangedSubview(makeLabel("“自动”会跟着插着的耳机或连着的蓝牙音箱走；“手机扬声器”强制用手机外放。试外放走的是真实朗读链路，和给同事播报一样。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("“自动”跟着系统当前输出走，可用上面的系统输出选择切换蓝牙音箱/耳机；“手机扬声器”强制用手机外放。选了蓝牙耳机麦时 iOS 会把输出锁在蓝牙通话通道，要外放请换 iPhone/USB 麦。试外放走的是真实朗读链路，和给同事播报一样。", size: 13, color: .ykMuted))
 
         volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.updateVolume() }
@@ -1832,26 +1851,55 @@ final class MicController: UIViewController {
     }
 
     @objc private func refresh() {
+        let selectedUID = Settings.shared.model.preferredInputUID
         picked = Capture.pickedInput()
-        let pickedName = picked?.portName ?? "没找到"
-        let actualName = Capture.inputDescription()
-        currentLabel.text = "App 选用：" + pickedName
-        actualLabel.text = "系统当前：" + actualName
-        if let picked = picked, !actualName.contains(picked.portName) {
-            actualLabel.textColor = .ykAmber
-            actualLabel.text = "系统当前：" + actualName + "（和选用不一致，点一下上面的选用项重试）"
-        } else {
+        let selectedName = Capture.selectedInputName()
+        currentLabel.text = "App 选用：" + selectedName
+        let actual = AVAudioSession.sharedInstance().currentRoute.inputs.first
+        let btMic = Engine.shared.bluetoothMicSelected || Capture.isBluetoothPort(actual)
+        if Engine.shared.isDormant {
+            actualLabel.text = "系统当前：已停止（点右上角『恢复』后生效）"
             actualLabel.textColor = .ykMuted
+        } else if Engine.shared.isBluetoothStandby {
+            actualLabel.text = "系统当前：蓝牙麦待命中（按耳机键或开始时自动切回 \(selectedName)）"
+            actualLabel.textColor = .ykMuted
+        } else if let actual = actual {
+            let wantUID = selectedUID.isEmpty ? (picked?.uid ?? "") : selectedUID
+            if !wantUID.isEmpty && actual.uid != wantUID {
+                actualLabel.text = "系统当前：\(actual.portName)（和选用不一致，点一下上面的选用项重试）"
+                actualLabel.textColor = .ykAmber
+            } else {
+                actualLabel.text = "系统当前：" + Capture.inputDescription()
+                actualLabel.textColor = .ykMuted
+            }
+        } else {
+            actualLabel.text = "系统当前：没有输入设备（点一下上面的选用项重试）"
+            actualLabel.textColor = .ykAmber
         }
         updateInputStatus()
 
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let options = Capture.inputOptions()
-        if options.isEmpty {
+        // 蓝牙麦待命（或选中的设备暂时没列出）时，系统输入列表里看不到它：用记住的名字保留选中项
+        var keptSelectedRow = false
+        if !selectedUID.isEmpty,
+           !options.contains(where: { $0.uid == selectedUID }),
+           !Settings.shared.model.preferredInputName.isEmpty {
+            let standby = Engine.shared.bluetoothMicSelected
+            let note = standby ? "（蓝牙麦待命中，用时自动切回）" : "（当前未列出）"
+            let title = "✓  " + Settings.shared.model.preferredInputName + note
+            let button = makeButton(title, size: 17, weight: .medium, color: .ykBg, background: .ykAccent, radius: 14, height: 50)
+            button.contentHorizontalAlignment = .leading
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+            button.addAction(UIAction { [weak self] _ in self?.refresh() }, for: .touchUpInside)
+            listStack.addArrangedSubview(button)
+            keptSelectedRow = true
+        }
+        if options.isEmpty && !keptSelectedRow {
             listStack.addArrangedSubview(makeLabel("没有找到麦克风。去 设置 → 隐私与安全性 → 麦克风 看看有没有允许译口袋。", size: 15, color: .ykMuted))
         }
         for input in options {
-            let chosen = picked != nil && picked!.uid == input.uid
+            let chosen = selectedUID.isEmpty ? (picked?.uid == input.uid) : (input.uid == selectedUID)
             var channels = input.channels?.count ?? 0
             if channels == 0, input.uid == picked?.uid { channels = Capture.pickedChannelCount() }
             let title = (chosen ? "✓  " : "") + input.portName + (channels > 1 ? "（\(channels) 路声音）" : "")
@@ -1871,35 +1919,38 @@ final class MicController: UIViewController {
             listStack.addArrangedSubview(button)
         }
         updateChannels()
-        let bt = Capture.isBluetoothPort(picked)
-        if bt {
-            let speakerHint = Settings.shared.model.outputMode == "speaker"
-                ? " 已自动改为蓝牙通道出声（iOS 不支持蓝牙麦同时强制手机扬声器）。"
-                : ""
-            warningLabel.text = "现在选的是蓝牙耳机麦：蓝牙通话通道采样率较低，耳机触控键也可能失效。" + speakerHint
+        if btMic {
+            warningLabel.text = "现在选的是蓝牙耳机麦（HFP 通话通道）：iOS 会把输入和输出都锁在蓝牙通话通道，手机扬声器和蓝牙音箱不能同时用；要用外放请把麦克风换成 iPhone/USB 麦。"
+            warningLabel.isHidden = false
         } else {
             warningLabel.text = ""
+            warningLabel.isHidden = true
         }
-        warningLabel.isHidden = !bt
 
         outputStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let mode = Settings.shared.model.outputMode
-        let outputs: [(String, String)] = [("自动（耳机 / 蓝牙音箱）", "auto"), ("手机扬声器", "speaker")]
-        for (title, value) in outputs {
-            let chosen = mode == value
-            let button = makeButton((chosen ? "✓  " : "") + title, size: 17, weight: .medium,
-                                    color: chosen ? .ykBg : .ykFg,
-                                    background: chosen ? .ykAccent : .ykCard, radius: 14, height: 50)
-            button.contentHorizontalAlignment = .leading
-            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-            button.addAction(UIAction { [weak self] _ in
-                Settings.shared.model.outputMode = value
-                Settings.shared.save()
-                Engine.shared.audioSettingsChanged()
-                self?.refresh()
-            }, for: .touchUpInside)
-            outputStack.addArrangedSubview(button)
+        if btMic {
+            outputStack.addArrangedSubview(makeLabel("蓝牙耳机麦占用通话通道：输出只能跟蓝牙耳机走（iOS 限制），手机扬声器/蓝牙音箱选不了；切回 iPhone/USB 麦后恢复可选。", size: 14, color: .ykAmber))
+        } else {
+            let mode = Settings.shared.model.outputMode
+            let outputs: [(String, String)] = [("自动（跟随系统输出）", "auto"), ("手机扬声器", "speaker")]
+            for (title, value) in outputs {
+                let chosen = mode == value
+                let button = makeButton((chosen ? "✓  " : "") + title, size: 17, weight: .medium,
+                                        color: chosen ? .ykBg : .ykFg,
+                                        background: chosen ? .ykAccent : .ykCard, radius: 14, height: 50)
+                button.contentHorizontalAlignment = .leading
+                button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+                button.addAction(UIAction { [weak self] _ in
+                    Settings.shared.model.outputMode = value
+                    Settings.shared.save()
+                    Engine.shared.audioSettingsChanged()
+                    self?.refresh()
+                }, for: .touchUpInside)
+                outputStack.addArrangedSubview(button)
+            }
         }
+        routePicker.isUserInteractionEnabled = !btMic
+        routePicker.alpha = btMic ? 0.35 : 1.0
         updateVolume()
         updateRoute()
     }
@@ -1953,13 +2004,24 @@ final class MicController: UIViewController {
     }
 
     private func updateRoute() {
+        if Engine.shared.isDormant {
+            routeLabel.text = "当前出声：已停止（恢复后按输出设置生效）"
+            return
+        }
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
         if outputs.isEmpty {
             routeLabel.text = "当前出声：没有输出"
             return
         }
-        let names = outputs.map { "\($0.portName)（\(Self.portKind($0.portType))）" }
-        routeLabel.text = "当前出声：" + names.joined(separator: " + ")
+        let names = outputs.map { "\($0.portName)（\(Self.portKind($0.portType))）" }.joined(separator: " + ")
+        if Engine.shared.isBluetoothStandby {
+            routeLabel.text = "蓝牙待命中（媒体通道）：" + names + "；使用时自动切到蓝牙通话通道"
+        } else if Engine.shared.bluetoothMicSelected {
+            routeLabel.text = "当前出声：" + names + "（蓝牙麦占用通话通道）"
+        } else {
+            let modeText = Settings.shared.model.outputMode == "speaker" ? "手机扬声器" : "自动"
+            routeLabel.text = "当前出声：" + names + "；输出设置：" + modeText
+        }
     }
 
     private func updateInputStatus() {
@@ -1991,12 +2053,30 @@ final class MicController: UIViewController {
         case .builtInSpeaker: return "手机底部扬声器"
         case .builtInReceiver: return "听筒"
         case .headphones: return "有线耳机"
-        case .bluetoothA2DP: return "蓝牙音箱"
-        case .bluetoothHFP: return "蓝牙通话耳机"
-        case .bluetoothLE: return "蓝牙耳机"
+        case .bluetoothA2DP: return "蓝牙音频"
+        case .bluetoothHFP: return "蓝牙通话"
+        case .bluetoothLE: return "蓝牙音频"
         case .usbAudio: return "USB 音频"
         case .headsetMic: return "耳机麦"
         default: return type.rawValue
+        }
+    }
+
+    // MARK: - AVRoutePickerViewDelegate
+
+    func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+        // 用户主动用系统列表挑输出：先退出“强制手机扬声器”，选完才不会被又拉回来
+        if Settings.shared.model.outputMode != "auto" {
+            Settings.shared.model.outputMode = "auto"
+            Settings.shared.save()
+            Engine.shared.audioSettingsChanged()
+            refresh()
+        }
+    }
+
+    func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.refresh()
         }
     }
 

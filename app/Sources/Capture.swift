@@ -50,16 +50,43 @@ final class Capture {
         port?.portType.rawValue.uppercased().contains("BLUETOOTH") ?? false
     }
 
-    /// 配好声音怎么进、怎么出：出声走音箱，进声走“麦克风”页选的那个设备
+    /// 配好声音怎么进、怎么出：输入跟“声音设备”页里选的麦，输出跟系统当前路由/输出模式。
+    /// 全部按系统返回的端口动态配置，不写死任何设备名。
     static func setupSession() {
         let session = AVAudioSession.sharedInstance()
         let allowBT = Settings.shared.model.allowBluetoothMic
-        // 关键：iOS 上同时传 .allowBluetooth 和 .allowBluetoothA2DP 时，系统会优先把同一副蓝牙耳机
-        // 留在 A2DP(tacl 只放音) 通道，导致无法切进 HFP(tsco) 而输入掉空（CUR_IN=0）。
-        // 所以打开“允许蓝牙耳机麦（HFP）”时必须去掉 .allowBluetoothA2DP；关掉时恢复纯 A2DP 高音质放音。
-        let options: AVAudioSession.CategoryOptions = allowBT
-            ? [.allowBluetooth, .defaultToSpeaker]
-            : [.allowBluetoothA2DP, .defaultToSpeaker]
+        // 允许蓝牙耳机麦时先同时打开 HFP + A2DP：蓝牙音箱/耳机也能出现在系统输出列表里。
+        // 极少数系统/耳机在两者同开时会把 HFP 输入顶掉（CUR_IN=0），这时自动退回只用 HFP。
+        let optionSets: [AVAudioSession.CategoryOptions] = allowBT
+            ? [[.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker],
+               [.allowBluetooth, .defaultToSpeaker]]
+            : [[.allowBluetoothA2DP, .defaultToSpeaker]]
+        var ok = false
+        for options in optionSets {
+            ok = configureSession(session, options: options)
+            if ok { break }
+        }
+        if !ok {
+            // 最后兜底：至少保证内置麦/扬声器能工作
+            _ = configureSession(session, options: [.defaultToSpeaker])
+        }
+        // 设置完核对一次：路由要半拍才落到位时记一条诊断，方便换麦排查
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            let sess = AVAudioSession.sharedInstance()
+            let wanted = Settings.shared.model.preferredInputUID
+            guard !wanted.isEmpty, let cur = sess.currentRoute.inputs.first else { return }
+            if cur.uid != wanted {
+                let name = Settings.shared.model.preferredInputName.isEmpty ? wanted : Settings.shared.model.preferredInputName
+                Engine.shared.note("首选麦克风没生效：想用 \(name)，系统当前 \(cur.portName)")
+            }
+        }
+    }
+
+    /// 按一组 category options 配会话并设输入/输出；返回“首选麦克风是不是真的落到当前路由上了”。
+    /// iOS 实测：
+    ///  - overrideOutputAudioPort(.speaker) 会清空系统首选输入 → 必须先设输出、再 setPreferredInput；
+    ///  - 选了蓝牙 HFP 麦时系统会把输出锁在同一蓝牙通话通道，手机扬声器/蓝牙音箱不能同时用。
+    private static func configureSession(_ session: AVAudioSession, options: AVAudioSession.CategoryOptions) -> Bool {
         do {
             try session.setCategory(.playAndRecord, mode: .default, options: options)
         } catch {
@@ -73,29 +100,35 @@ final class Capture {
         Self.selectedIsBluetoothMic = isBluetoothMic
         // RNNoise 只吃 48k；蓝牙 HFP 麦优先按 16k（mSBC）协商，直接和 ASR 对齐
         try? session.setPreferredSampleRate(isBluetoothMic ? 16_000 : 48_000)
-        // 先定输出路由，再设首选输入：overrideOutputAudioPort(.speaker) 会把系统“首选输入”
-        // 清空并把输入退回内置麦（2026-12-18 实测：先 setPreferredInput(USB) 再 override speaker
-        // → 输入变 iPhone 麦克风；先 override speaker 再 setPreferredInput → USB 输入+手机扬声器同时成立）。
-        // 选了蓝牙麦时不能调 overrideOutputAudioPort(.speaker)（否则系统会把蓝牙麦踢回内置麦）
-        if !isBluetoothMic && Settings.shared.model.outputMode == "speaker" {
+        let wantsSpeaker = Settings.shared.model.outputMode == "speaker" && !isBluetoothMic
+        if wantsSpeaker {
             try? session.overrideOutputAudioPort(.speaker)
         } else {
             try? session.overrideOutputAudioPort(.none)
         }
+        var inputOK = true
         if let picked = picked {
             do {
                 try session.setPreferredInput(picked)
             } catch {
                 Engine.shared.note("设置首选麦克风失败（\(picked.portName)）：\(error.localizedDescription)")
+                inputOK = false
             }
-            // 设置完核对一次：路由要半拍才落到位时记一条诊断，方便换麦排查
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                let cur = AVAudioSession.sharedInstance().currentRoute.inputs.first
-                if let cur = cur, cur.uid != picked.uid {
-                    Engine.shared.note("首选麦克风没生效：想用 \(picked.portName)，系统当前 \(cur.portName)")
+            if picked.uid == Settings.shared.model.preferredInputUID,
+               Settings.shared.model.preferredInputName != picked.portName {
+                Settings.shared.model.preferredInputName = picked.portName
+                Settings.shared.save()
+            }
+            // 只有蓝牙 HFP 输入在 HFP+A2DP 同开时可能被系统顶掉，需要检查；USB/内置麦设上就算成功
+            if isBluetoothMic {
+                if let cur = session.currentRoute.inputs.first {
+                    if cur.uid != picked.uid { inputOK = false }
+                } else {
+                    inputOK = false
                 }
             }
         }
+        return inputOK
     }
 
     /// 手机现在能给的麦克风
@@ -145,6 +178,7 @@ final class Capture {
     /// 用户点哪个就用哪个，记住这个选择
     static func selectInput(_ input: AVAudioSessionPortDescription) {
         Settings.shared.model.preferredInputUID = input.uid
+        Settings.shared.model.preferredInputName = input.portName
         Settings.shared.save()
         Engine.shared.note("选用麦克风：\(input.portName)")
         setupSession()
@@ -153,6 +187,23 @@ final class Capture {
     /// 现在定下来用哪个：用户点过就用点的；没点过就自动挑一个
     static func pickedInput() -> AVAudioSessionPortDescription? {
         pickInput(from: inputOptions())
+    }
+
+    /// 设置页“App 选用”的显示名：蓝牙麦待命时系统输入列表里没有它，也要记住并显示选的是哪个
+    static func selectedInputName() -> String {
+        let model = Settings.shared.model
+        if !model.preferredInputUID.isEmpty {
+            if let hit = pickInput(from: inputOptions()), hit.uid == model.preferredInputUID {
+                return hit.portName
+            }
+            if !model.preferredInputName.isEmpty { return model.preferredInputName }
+        }
+        return pickedInput()?.portName ?? "自动选择"
+    }
+
+    /// 系统当前输入端口的 UID（用于设置页判断“选用和当前是否一致”）
+    static func currentInputUID() -> String {
+        AVAudioSession.sharedInstance().currentRoute.inputs.first?.uid ?? ""
     }
 
     /// 当前选用麦克风实际有几路声音（1 = 单声道/一拖二混成一路；2+ = 可分开的多声道）
