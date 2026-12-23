@@ -484,12 +484,12 @@ final class Backend {
         return request
     }
 
-    private func send(_ request: URLRequest?, done: @escaping (Result<Data, Error>) -> Void) {
+    private func send(_ request: URLRequest?, fresh: Bool = false, done: @escaping (Result<Data, Error>) -> Void) {
         guard let request = request else {
             done(.failure(BackendError.notConfigured))
             return
         }
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        let handle: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
             if let error = error { done(.failure(error)); return }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard let data = data else { done(.failure(BackendError.empty)); return }
@@ -498,12 +498,32 @@ final class Backend {
                 return
             }
             done(.success(data))
-        }.resume()
+        }
+        if fresh {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 20
+            config.timeoutIntervalForResource = 25
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            let session = URLSession(configuration: config)
+            session.dataTask(with: request) { data, response, error in
+                session.finishTasksAndInvalidate()
+                handle(data, response, error)
+            }.resume()
+        } else {
+            URLSession.shared.dataTask(with: request) { data, response, error in
+                handle(data, response, error)
+            }.resume()
+        }
     }
 
     /// 返回各目标语言的译文，例如 ["en": "...", "ms": "..."]
     func translate(text: String, source: String, targets: [String], terms: Bool,
                    done: @escaping (Result<[String: String], Error>) -> Void) {
+        translate(text: text, source: source, targets: targets, terms: terms, fresh: false, done: done)
+    }
+
+    private func translate(text: String, source: String, targets: [String], terms: Bool, fresh: Bool,
+                           done: @escaping (Result<[String: String], Error>) -> Void) {
         let body: [String: Any] = [
             "text": text,
             "source": source,
@@ -511,7 +531,14 @@ final class Backend {
             "terms": terms,
             "targets": targets,
         ]
-        send(authorizedRequest("/v1/translate", method: "POST", body: body, timeout: 20)) { result in
+        var request = authorizedRequest("/v1/translate", method: "POST", body: body, timeout: 20)
+        if fresh { request?.setValue("close", forHTTPHeaderField: "Connection") }
+        send(request, fresh: fresh) { [weak self] result in
+            if case .failure(let error) = result, !fresh, AsrSession.isQuickNetworkGlitch(error) {
+                DispatchQueue.main.async { Engine.shared.note("翻译请求网络断了，换新连接重试") }
+                self?.translate(text: text, source: source, targets: targets, terms: terms, fresh: true, done: done)
+                return
+            }
             switch result {
             case .failure(let error):
                 done(.failure(error))
@@ -552,32 +579,41 @@ final class Backend {
             return
         }
         // 第一回走复用连接：省掉每次新建加密连接的 0.1–0.8 秒，也少一次握手失败的机会。
-        // 老问题是“走代理时复用连接偶尔卡住不动”，所以派一个看门狗：10 秒还没回来，就改用一条全新的连接再要一次
-        ttsAttempt(baseRequest, timeout: timeout, fresh: false) { [weak self] outcome in
+        // 老问题是“走代理时复用连接偶尔卡住不动/SSL 断掉”，所以派一个 6 秒看门狗，
+        // 卡住或网络错就改用一条全新的连接（Connection: close）再要一次
+        let retryFresh: (String) -> Void = { [weak self] reason in
             guard let self = self else { return }
+            DispatchQueue.main.async { Engine.shared.note(reason) }
+            var freshRequest = baseRequest
+            freshRequest.setValue("close", forHTTPHeaderField: "Connection")
+            self.ttsAttempt(freshRequest, timeout: timeout, fresh: true) { outcome2 in
+                switch outcome2 {
+                case .ok(let data):
+                    done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
+                case .failed(let error):
+                    done(.failure(error))
+                case .stalled:
+                    done(.failure(BackendError.timeout("合成")))
+                }
+            }
+        }
+        ttsAttempt(baseRequest, timeout: timeout, fresh: false) { outcome in
             switch outcome {
             case .ok(let data):
                 done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
             case .failed(let error):
-                done(.failure(error))
-            case .stalled:
-                var freshRequest = baseRequest
-                freshRequest.setValue("close", forHTTPHeaderField: "Connection")
-                self.ttsAttempt(freshRequest, timeout: timeout, fresh: true) { outcome2 in
-                    switch outcome2 {
-                    case .ok(let data):
-                        done(.success(Speech(data: data, seconds: Date().timeIntervalSince(started))))
-                    case .failed(let error):
-                        done(.failure(error))
-                    case .stalled:
-                        done(.failure(BackendError.timeout("合成")))
-                    }
+                if AsrSession.isQuickNetworkGlitch(error) {
+                    retryFresh("合成请求网络断了（\(error.localizedDescription)），换新连接重试")
+                } else {
+                    done(.failure(error))
                 }
+            case .stalled:
+                retryFresh("合成连接卡住了，换新连接重试")
             }
         }
     }
 
-    /// 一次合成请求的结果：成功、失败，或者“复用的那条连接 10 秒都不动”
+    /// 一次合成请求的结果：成功、失败，或者“复用的那条连接 6 秒都不动”
     private enum TtsOutcome {
         case ok(Data)
         case stalled
@@ -614,7 +650,7 @@ final class Backend {
         }
         task.resume()
         if !fresh {
-            DispatchQueue.global().asyncAfter(deadline: .now() + 10.0) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 6.0) {
                 task.cancel()
                 report(.stalled)
             }
@@ -650,13 +686,12 @@ final class Backend {
     /// 翻译 + 朗读合并请求：`stream:true` 时后端按 NDJSON 分两行回——第 1 行译文、第 2 行音频（base64）。
     /// 第 1 行一到就回调 onTranslations（可先上屏），第 2 行到了解码后回调 onAudio；
     /// 最后用 done 告知完整结果，老后端/断流/无音频时由调用方回退老流程。
-    @discardableResult
     func speak(text: String, source: String, targets: [String], spoken: [String],
                voices: [String: String], rates: [String: Int], terms: Bool, ttsTerms: Bool,
                normalize: Bool, timeout: TimeInterval = 25,
                onTranslations: @escaping (SpeakTranslation) -> Void,
                onAudio: @escaping (String, Data) -> Void,
-               done: @escaping (SpeakOutcome) -> Void) -> Task<Void, Never>? {
+               done: @escaping (SpeakOutcome) -> Void) {
         let body: [String: Any] = [
             "text": text,
             "source": source,
@@ -673,133 +708,45 @@ final class Backend {
         ]
         guard var request = authorizedRequest("/v1/speak", method: "POST", body: body, timeout: timeout) else {
             DispatchQueue.main.async { done(.failedBeforeTranslation(BackendError.notConfigured)) }
-            return nil
+            return
         }
         // 不压缩：NDJSON 要两行分别到达（译文先上屏），压缩/攒包会把两行攒到一起
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        return Task { [weak self] in
-            guard let self = self else { return }
-            await self.runSpeak(request: request, spoken: spoken,
-                                onTranslations: onTranslations, onAudio: onAudio, done: done)
-        }
+        beginSpeak(request: request, spoken: spoken, fresh: false, retried: false,
+                   onTranslations: onTranslations, onAudio: onAudio, done: done)
     }
 
-    private func runSpeak(request: URLRequest, spoken: [String],
-                          onTranslations: @escaping (SpeakTranslation) -> Void,
-                          onAudio: @escaping (String, Data) -> Void,
-                          done: @escaping (SpeakOutcome) -> Void) async {
-        var gotTranslations = false
-        var gotAudio = false
-        var finished = false
-        func finish(_ outcome: SpeakOutcome) {
-            guard !finished else { return }
-            finished = true
-            done(outcome)
-        }
-        // 一条 NDJSON 行：译文行 / 音频行
-        func handleLine(_ line: String) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-            if (obj["ok"] as? Bool) == false { return }
-            if let source = obj["source"] as? String,
-               let translations = obj["translations"] as? [String: String] {
-                gotTranslations = true
-                onTranslations(SpeakTranslation(source: source, translations: translations))
-            }
-            if let audios = obj["audios"] as? [String: Any] {
-                let keys = spoken.filter { audios[$0] != nil } + audios.keys.filter { !spoken.contains($0) }
-                for lang in keys {
-                    guard let entry = audios[lang] as? [String: Any],
-                          let b64 = entry["base64"] as? String,
-                          let audioData = Data(base64Encoded: b64), !audioData.isEmpty else { continue }
-                    gotAudio = true
-                    onAudio(lang, audioData)
-                    break
+    /// 启动一次 /v1/speak 尝试：第一次走复用连接（SpeakStreamer.shared）；
+    /// 等译文超时或连接类错误时，用 ephemeral 新连接 + Connection: close 重试一次。
+    private func beginSpeak(request: URLRequest, spoken: [String], fresh: Bool, retried: Bool,
+                            onTranslations: @escaping (SpeakTranslation) -> Void,
+                            onAudio: @escaping (String, Data) -> Void,
+                            done: @escaping (SpeakOutcome) -> Void) {
+        var req = request
+        if fresh { req.setValue("close", forHTTPHeaderField: "Connection") }
+        let attempt = SpeakAttempt(request: req, spoken: spoken, fresh: fresh,
+                                   onTranslations: onTranslations, onAudio: onAudio) { [weak self] result in
+            switch result {
+            case .final(let outcome):
+                done(outcome)
+            case .retryFresh(let error):
+                guard let self = self else {
+                    done(.failedBeforeTranslation(error))
+                    return
+                }
+                if retried {
+                    done(.failedBeforeTranslation(error))
+                } else {
+                    DispatchQueue.main.async { Engine.shared.note("合并接口卡住或断线，换新连接重试") }
+                    self.beginSpeak(request: request, spoken: spoken, fresh: true, retried: true,
+                                    onTranslations: onTranslations, onAudio: onAudio, done: done)
                 }
             }
         }
-        do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                finish(.unsupported)
-                return
-            }
-            let status = http.statusCode
-            if status == 404 || status == 405 || status == 501 {
-                // 老后端（≤1.5.8）没有 /v1/speak
-                finish(.unsupported)
-                return
-            }
-            guard (200..<300).contains(status) else {
-                var raw = Data()
-                for try await byte in bytes {
-                    raw.append(byte)
-                    if raw.count >= 8192 { break }
-                }
-                let msg = String(data: raw, encoding: .utf8) ?? ""
-                finish(.failedBeforeTranslation(BackendError.http(status, msg)))
-                return
-            }
-            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            if contentType.contains("ndjson") {
-                for try await line in bytes.lines {
-                    handleLine(line)
-                }
-            } else {
-                // 整包 JSON（后端 stream 不生效或老版本）或者别的响应；按行收别逐字节 await（长句音频 JSON 可能几百 KB）
-                var raw = Data()
-                for try await line in bytes.lines {
-                    raw.append(Data(line.utf8))
-                    raw.append(0x0A)
-                    if raw.count > 8 * 1024 * 1024 { break }
-                }
-                if let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] {
-                    if (obj["ok"] as? Bool) == false {
-                        let message = (obj["error"] as? String) ?? "朗读失败"
-                        finish(.failedBeforeTranslation(BackendError.server(message)))
-                        return
-                    }
-                    if let source = obj["source"] as? String,
-                       let translations = obj["translations"] as? [String: String] {
-                        gotTranslations = true
-                        onTranslations(SpeakTranslation(source: source, translations: translations))
-                    }
-                    if let audios = obj["audios"] as? [String: Any] {
-                        let keys = spoken.filter { audios[$0] != nil } + audios.keys.filter { !spoken.contains($0) }
-                        for lang in keys {
-                            guard let entry = audios[lang] as? [String: Any],
-                                  let b64 = entry["base64"] as? String,
-                                  let audioData = Data(base64Encoded: b64), !audioData.isEmpty else { continue }
-                            gotAudio = true
-                            onAudio(lang, audioData)
-                            break
-                        }
-                    }
-                    if gotTranslations {
-                        finish(gotAudio ? .completed : .noAudio)
-                    } else {
-                        finish(.unsupported)
-                    }
-                } else {
-                    finish(gotTranslations ? (gotAudio ? .completed : .noAudio) : .unsupported)
-                }
-            }
-            if !finished {
-                if gotTranslations {
-                    finish(gotAudio ? .completed : .noAudio)
-                } else {
-                    finish(.failedBeforeTranslation(BackendError.server("朗读返回的格式不对")))
-                }
-            }
-        } catch is CancellationError {
-            finish(gotTranslations ? (gotAudio ? .completed : .noAudio) : .failedBeforeTranslation(CancellationError()))
-        } catch {
-            if gotTranslations {
-                finish(gotAudio ? .completed : .noAudio)
-            } else {
-                finish(.failedBeforeTranslation(error))
-            }
+        if fresh {
+            attempt.startFresh()
+        } else {
+            SpeakStreamer.shared.start(req, attempt: attempt)
         }
     }
 
@@ -807,9 +754,16 @@ final class Backend {
     /// 趁人还没开口各发一个极小的请求，结果不要，第一句真用时就不用等冷启动
     func warmUp(target: String, voice: String, rate: Int) {
         translate(text: "你好", source: "zh", targets: [target], terms: false) { _ in }
+        // 1.5.11 起纯标点走静音捷径、不会加载音色；预热必须用真实短句
+        let warmText: String
+        switch target {
+        case "zh": warmText = "你好。"
+        case "ms": warmText = "Halo."
+        default: warmText = "Hello."
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard let self = self else { return }
-            self.tts(text: ".", lang: target, voice: voice, rate: rate, terms: false, timeout: 30) { _ in }
+            self.tts(text: warmText, lang: target, voice: voice, rate: rate, terms: false, timeout: 30) { _ in }
         }
     }
 
@@ -942,5 +896,390 @@ final class Backend {
                 done(parts.isEmpty ? "后端信息暂不可用" : parts.joined(separator: " · "))
             }
         }
+    }
+}
+
+// MARK: - /v1/speak 流式读取（可取消、空闲超时、换新连接重试）
+
+private enum SpeakAttemptResult {
+    case final(Backend.SpeakOutcome)
+    case retryFresh(Error)
+}
+
+/// 长期存在的 /v1/speak 会话：复用健康连接；每条 task 路由到对应的 SpeakAttempt。
+private final class SpeakStreamer: NSObject, URLSessionDataDelegate {
+    static let shared = SpeakStreamer()
+    private var session: URLSession!
+    private let lock = NSLock()
+    private var attempts: [Int: SpeakAttempt] = [:]
+
+    override init() {
+        super.init()
+        let config = URLSessionConfiguration.default
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 120
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }
+
+    func start(_ request: URLRequest, attempt: SpeakAttempt) {
+        let task = session.dataTask(with: request)
+        lock.lock()
+        attempts[task.taskIdentifier] = attempt
+        lock.unlock()
+        attempt.begin(task: task)
+        task.resume()
+    }
+
+    private func attempt(for task: URLSessionTask) -> SpeakAttempt? {
+        lock.lock()
+        defer { lock.unlock() }
+        return attempts[task.taskIdentifier]
+    }
+
+    private func remove(_ task: URLSessionTask) {
+        lock.lock()
+        attempts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let a = attempt(for: dataTask) {
+            a.handleResponse(response, completionHandler: completionHandler)
+        } else {
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        attempt(for: dataTask)?.handleData(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let a = attempt(for: task)
+        remove(task)
+        a?.handleComplete(error: error)
+    }
+}
+
+/// 单次 /v1/speak 尝试：每收到一块数据就重置 8 秒空闲计时；
+/// 第一次尝试超时/断线可要求上层换 ephemeral 新连接重试一次，第二次后给最终结果。
+private final class SpeakAttempt: NSObject, URLSessionDataDelegate {
+    private enum Phase {
+        case waitingTranslation
+        case waitingAudio
+        case waitingWholeBody
+    }
+
+    private let request: URLRequest
+    private let spoken: [String]
+    private let fresh: Bool
+    private let onTranslations: (Backend.SpeakTranslation) -> Void
+    private let onAudio: (String, Data) -> Void
+    private var onResult: ((SpeakAttemptResult) -> Void)?
+    private let queue = DispatchQueue(label: "yikoudai.speak.attempt")
+    private var task: URLSessionDataTask?
+    private var ownSession: URLSession?
+    private var idleWork: DispatchWorkItem?
+    private var phase: Phase = .waitingTranslation
+    private var lineBuffer = Data()
+    private var rawBody = Data()
+    private var statusCode = 0
+    private var isNDJSON = false
+    private var gotTranslations = false
+    private var gotAudio = false
+    private var finished = false
+
+    init(request: URLRequest, spoken: [String], fresh: Bool,
+         onTranslations: @escaping (Backend.SpeakTranslation) -> Void,
+         onAudio: @escaping (String, Data) -> Void,
+         onResult: @escaping (SpeakAttemptResult) -> Void) {
+        self.request = request
+        self.spoken = spoken
+        self.fresh = fresh
+        self.onTranslations = onTranslations
+        self.onAudio = onAudio
+        self.onResult = onResult
+    }
+
+    func begin(task: URLSessionDataTask) {
+        queue.async { [weak self] in
+            guard let self = self, !self.finished else { return }
+            self.task = task
+            self.armIdle()
+        }
+    }
+
+    func startFresh() {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 35
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+        queue.async { [weak self] in
+            guard let self = self, !self.finished else { return }
+            self.ownSession = session
+            self.task = task
+            self.armIdle()
+        }
+        task.resume()
+    }
+
+    // 复用会话（SpeakStreamer）把回调转发到这里
+    func handleResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        queue.async { [weak self] in
+            self?.processResponse(response, completionHandler: completionHandler)
+        }
+    }
+
+    func handleData(_ data: Data) {
+        queue.async { [weak self] in
+            self?.processData(data)
+        }
+    }
+
+    func handleComplete(error: Error?) {
+        queue.async { [weak self] in
+            self?.processComplete(error: error)
+        }
+    }
+
+    // 新连接（ephemeral）的 URLSessionDataDelegate 回调
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        handleResponse(response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        handleData(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        handleComplete(error: error)
+    }
+
+    private func armIdle(_ seconds: TimeInterval = 8.0) {
+        idleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.idleFired() }
+        idleWork = work
+        queue.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    private func idleFired() {
+        guard !finished else { return }
+        if statusCode != 0 && !(200..<300).contains(statusCode) {
+            finishHTTPError(cancelTask: true)
+            return
+        }
+        if phase == .waitingAudio {
+            finish(.final(.noAudio), cancelTask: true)
+            return
+        }
+        let error = BackendError.timeout("合并")
+        if fresh {
+            finish(.final(.failedBeforeTranslation(error)), cancelTask: true)
+        } else {
+            finish(.retryFresh(error), cancelTask: true)
+        }
+    }
+
+    private func processResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard !finished else {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(.final(.unsupported), cancelTask: true)
+            return
+        }
+        statusCode = http.statusCode
+        if statusCode == 404 || statusCode == 405 || statusCode == 501 {
+            completionHandler(.cancel)
+            finish(.final(.unsupported), cancelTask: true)
+            return
+        }
+        if !(200..<300).contains(statusCode) {
+            completionHandler(.allow)
+            armIdle()
+            return
+        }
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        isNDJSON = contentType.contains("ndjson")
+        phase = isNDJSON ? .waitingTranslation : .waitingWholeBody
+        completionHandler(.allow)
+        armIdle()
+    }
+
+    private func processData(_ data: Data) {
+        guard !finished else { return }
+        armIdle()
+        if statusCode != 0 && !(200..<300).contains(statusCode) {
+            let remain = 8192 - rawBody.count
+            if remain > 0 {
+                rawBody.append(contentsOf: data.prefix(remain))
+            }
+            if rawBody.count >= 8192 {
+                finishHTTPError(cancelTask: true)
+            }
+            return
+        }
+        if isNDJSON {
+            lineBuffer.append(data)
+            drainLines()
+        } else {
+            if rawBody.count + data.count > 8 * 1024 * 1024 {
+                finish(.final(.failedBeforeTranslation(BackendError.server("朗读返回的内容太大"))), cancelTask: true)
+                return
+            }
+            rawBody.append(data)
+        }
+    }
+
+    private func drainLines() {
+        while !finished, let idx = lineBuffer.firstIndex(of: 0x0A) {
+            let lineData = lineBuffer.subdata(in: lineBuffer.startIndex..<idx)
+            let next = lineBuffer.index(after: idx)
+            lineBuffer.removeSubrange(lineBuffer.startIndex..<next)
+            if let line = String(data: lineData, encoding: .utf8) {
+                handleLine(line)
+            }
+        }
+    }
+
+    private func handleLine(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        if (obj["ok"] as? Bool) == false {
+            let message = (obj["error"] as? String) ?? "朗读失败"
+            if gotTranslations {
+                // 译文已经上屏了：按没带回声音处理，让上层用译文补 /v1/tts
+                finish(.final(.noAudio), cancelTask: true)
+            } else {
+                finish(.final(.failedBeforeTranslation(BackendError.server(message))), cancelTask: true)
+            }
+            return
+        }
+        if let source = obj["source"] as? String,
+           let translations = obj["translations"] as? [String: String], !gotTranslations {
+            gotTranslations = true
+            phase = .waitingAudio
+            armIdle()
+            onTranslations(Backend.SpeakTranslation(source: source, translations: translations))
+        }
+        if let audios = obj["audios"] as? [String: Any], !gotAudio {
+            let keys = spoken.filter { audios[$0] != nil } + audios.keys.filter { !spoken.contains($0) }
+            for lang in keys {
+                guard let entry = audios[lang] as? [String: Any],
+                      let b64 = entry["base64"] as? String,
+                      let audioData = Data(base64Encoded: b64), !audioData.isEmpty else { continue }
+                gotAudio = true
+                onAudio(lang, audioData)
+                finish(.final(.completed), cancelTask: false)
+                break
+            }
+        }
+    }
+
+    private func processComplete(error: Error?) {
+        let session = ownSession
+        ownSession = nil
+        session?.finishTasksAndInvalidate()
+        guard !finished else { return }
+        idleWork?.cancel()
+        idleWork = nil
+        if statusCode != 0 && !(200..<300).contains(statusCode) {
+            finishHTTPError(cancelTask: false)
+            return
+        }
+        if isNDJSON {
+            drainLines()
+            if finished { return }
+            if !lineBuffer.isEmpty {
+                if let tail = String(data: lineBuffer, encoding: .utf8) {
+                    handleLine(tail)
+                }
+                lineBuffer.removeAll()
+                if finished { return }
+            }
+            if let error = error {
+                if gotTranslations {
+                    finish(.final(gotAudio ? .completed : .noAudio), cancelTask: false)
+                } else if !fresh, AsrSession.isQuickNetworkGlitch(error) {
+                    finish(.retryFresh(error), cancelTask: false)
+                } else {
+                    finish(.final(.failedBeforeTranslation(error)), cancelTask: false)
+                }
+                return
+            }
+            if gotTranslations {
+                finish(.final(gotAudio ? .completed : .noAudio), cancelTask: false)
+            } else {
+                finish(.final(.failedBeforeTranslation(BackendError.server("朗读返回的格式不对"))), cancelTask: false)
+            }
+            return
+        }
+        // 整包 JSON（stream 不生效或老后端）
+        if let error = error {
+            if !fresh, AsrSession.isQuickNetworkGlitch(error) {
+                finish(.retryFresh(error), cancelTask: false)
+            } else {
+                finish(.final(.failedBeforeTranslation(error)), cancelTask: false)
+            }
+            return
+        }
+        parseWholeBody()
+    }
+
+    private func parseWholeBody() {
+        guard let obj = (try? JSONSerialization.jsonObject(with: rawBody)) as? [String: Any] else {
+            finish(.final(.failedBeforeTranslation(BackendError.server("朗读返回的格式不对"))), cancelTask: false)
+            return
+        }
+        if (obj["ok"] as? Bool) == false {
+            let message = (obj["error"] as? String) ?? "朗读失败"
+            finish(.final(.failedBeforeTranslation(BackendError.server(message))), cancelTask: false)
+            return
+        }
+        if let source = obj["source"] as? String,
+           let translations = obj["translations"] as? [String: String] {
+            gotTranslations = true
+            onTranslations(Backend.SpeakTranslation(source: source, translations: translations))
+        }
+        if let audios = obj["audios"] as? [String: Any] {
+            let keys = spoken.filter { audios[$0] != nil } + audios.keys.filter { !spoken.contains($0) }
+            for lang in keys {
+                guard let entry = audios[lang] as? [String: Any],
+                      let b64 = entry["base64"] as? String,
+                      let audioData = Data(base64Encoded: b64), !audioData.isEmpty else { continue }
+                gotAudio = true
+                onAudio(lang, audioData)
+                break
+            }
+        }
+        if gotTranslations {
+            finish(.final(gotAudio ? .completed : .noAudio), cancelTask: false)
+        } else {
+            finish(.final(.unsupported), cancelTask: false)
+        }
+    }
+
+    private func finishHTTPError(cancelTask: Bool) {
+        let msg = String(data: rawBody, encoding: .utf8) ?? ""
+        finish(.final(.failedBeforeTranslation(BackendError.http(statusCode, msg))), cancelTask: cancelTask)
+    }
+
+    private func finish(_ result: SpeakAttemptResult, cancelTask: Bool) {
+        guard !finished else { return }
+        finished = true
+        idleWork?.cancel()
+        idleWork = nil
+        if cancelTask { task?.cancel() }
+        let callback = onResult
+        onResult = nil
+        callback?(result)
     }
 }
