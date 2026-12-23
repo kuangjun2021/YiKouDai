@@ -1018,8 +1018,8 @@ private final class SpeakAttempt: NSObject, URLSessionDataDelegate {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         let task = session.dataTask(with: request)
-        queue.async { [weak self] in
-            guard let self = self, !self.finished else { return }
+        queue.async {
+            guard !self.finished else { return }
             self.ownSession = session
             self.task = task
             self.armIdle()
@@ -1027,22 +1027,23 @@ private final class SpeakAttempt: NSObject, URLSessionDataDelegate {
         task.resume()
     }
 
-    // 复用会话（SpeakStreamer）把回调转发到这里
+    // 复用会话（SpeakStreamer）把回调转发到这里；必须强持有 self 到队列块执行，
+    // 否则 didComplete 把 attempts 字典里唯一的强引用移除后，弱引用会变 nil、收尾逻辑被丢掉
     func handleResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        queue.async { [weak self] in
-            self?.processResponse(response, completionHandler: completionHandler)
+        queue.async {
+            self.processResponse(response, completionHandler: completionHandler)
         }
     }
 
     func handleData(_ data: Data) {
-        queue.async { [weak self] in
-            self?.processData(data)
+        queue.async {
+            self.processData(data)
         }
     }
 
     func handleComplete(error: Error?) {
-        queue.async { [weak self] in
-            self?.processComplete(error: error)
+        queue.async {
+            self.processComplete(error: error)
         }
     }
 
@@ -1179,8 +1180,11 @@ private final class SpeakAttempt: NSObject, URLSessionDataDelegate {
                 gotAudio = true
                 onAudio(lang, audioData)
                 finish(.final(.completed), cancelTask: false)
-                break
+                return
             }
+            // 音频行到了但一个可用音频都没有（比如源语言==目标语言，后端会回 {"audios":{}}）：
+            // 马上按“没带回声音”交卷，让上层用已有译文补 /v1/tts，不要等流结束
+            finish(.final(.noAudio), cancelTask: false)
         }
     }
 
