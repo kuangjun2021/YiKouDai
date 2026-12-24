@@ -22,8 +22,8 @@ settings:
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
-    MARKETING_VERSION: "0.5.54"
-    CURRENT_PROJECT_VERSION: "81"
+    MARKETING_VERSION: "0.5.55"
+    CURRENT_PROJECT_VERSION: "82"
 
 targets:
   YiKouDai:
@@ -47,6 +47,7 @@ targets:
         NSMicrophoneUsageDescription: 译口袋需要用麦克风采集你说的话，送去公司的翻译服务器识别。
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
         UIRequiresFullScreen: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -55,7 +56,8 @@ targets:
               - UISceneConfigurationName: Default Configuration
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
         UIStatusBarStyle: UIStatusBarStyleLightContent
-        UIViewControllerBasedStatusBarAppearance: false
+        # 用 RootController 按倒屏状态控制状态栏隐藏/显示
+        UIViewControllerBasedStatusBarAppearance: true
         # 页面是我们自己画的深色，系统控件也必须按深色模式出字，否则浅色模式黑字看不见
         UIUserInterfaceStyle: Dark
         ITSAppUsesNonExemptEncryption: false

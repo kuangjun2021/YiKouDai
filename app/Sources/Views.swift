@@ -217,6 +217,23 @@ final class RootController: UINavigationController {
     func showMain() {
         setViewControllers([MainController()], animated: true)
     }
+
+    // MARK: 整页倒屏 / 方向锁定
+
+    /// 只允许当前模式对应的单一方向：普通=竖屏，倒屏=倒置竖屏；不会被重力感应来回切
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        DisplayOrientation.shared.mask
+    }
+
+    override var prefersStatusBarHidden: Bool {
+        DisplayOrientation.shared.upsideDown
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override var childForStatusBarHidden: UIViewController? { nil }
+
+    override var childForStatusBarStyle: UIViewController? { nil }
 }
 
 // MARK: - 对话分栏
@@ -405,6 +422,7 @@ final class MainController: UIViewController {
     private let mePane = TurnPaneView(frame: .zero)
     private let themPane = TurnPaneView(frame: .zero)
     private let flipButton = UIButton(type: .system)
+    private let reverseButton = UIButton(type: .system)
     private let meButton = UIButton(type: .system)
     private let themButton = UIButton(type: .system)
     private let alertLabel = makeLabel("", size: 12, color: .ykAmber, lines: 2)
@@ -469,7 +487,7 @@ final class MainController: UIViewController {
         width.isActive = true
         meterWidth = width
 
-        // 翻转按钮固定在底部正中；字号字色已挪到 设置 → 显示
+        // 底部中间并排两个小胶囊：翻转（只转上半区卡片）+ 倒屏（整页旋转）
         flipButton.setTitle("翻转", for: .normal)
         flipButton.setTitleColor(.ykBg, for: .normal)
         flipButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -478,6 +496,18 @@ final class MainController: UIViewController {
         flipButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         flipButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         flipButton.addTarget(self, action: #selector(flipCard), for: .touchUpInside)
+
+        reverseButton.setTitle("倒屏", for: .normal)
+        reverseButton.setTitleColor(.ykBg, for: .normal)
+        reverseButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        reverseButton.backgroundColor = .ykAccent
+        reverseButton.layer.cornerRadius = 12
+        reverseButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        reverseButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        reverseButton.addTarget(self, action: #selector(toggleReverseDisplay), for: .touchUpInside)
+        updateReverseDisplayButton()
+        NotificationCenter.default.addObserver(self, selector: #selector(displayOrientationChanged),
+                                               name: DisplayOrientation.didChange, object: nil)
 
         // 上下两个对话区：上半是我说的（可翻转），下半是对方说的（不翻）
         mePane.titleLabel.text = "我 → 对面"
@@ -511,15 +541,20 @@ final class MainController: UIViewController {
         buttons.distribution = .fillEqually
         buttons.spacing = 12
 
-        // 底部一行：操作说明（左）、翻转（正中）、对话记录（右），三个都是带底色的胶囊
+        // 底部一行：操作说明（左）+ 中间并排的「翻转 / 倒屏」+ 对话记录（右）
         let helpButton = makeSmallPill("操作说明")
         helpButton.addTarget(self, action: #selector(openHelp), for: .touchUpInside)
         let historySmall = makeSmallPill("对话记录")
         historySmall.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        let centerButtons = UIStackView(arrangedSubviews: [flipButton, reverseButton])
+        centerButtons.axis = .horizontal
+        centerButtons.alignment = .center
+        centerButtons.spacing = 8
+        centerButtons.translatesAutoresizingMaskIntoConstraints = false
         let bottomRow = UIView()
         bottomRow.translatesAutoresizingMaskIntoConstraints = false
         bottomRow.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        for item in [helpButton, flipButton, historySmall] {
+        for item in [helpButton, centerButtons, historySmall] {
             item.translatesAutoresizingMaskIntoConstraints = false
             bottomRow.addSubview(item)
         }
@@ -528,9 +563,9 @@ final class MainController: UIViewController {
             helpButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
             historySmall.trailingAnchor.constraint(equalTo: bottomRow.trailingAnchor),
             historySmall.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
-            // 翻转固定在整行正中，不管两边文字多长
-            flipButton.centerXAnchor.constraint(equalTo: bottomRow.centerXAnchor),
-            flipButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
+            // 翻转和倒屏并排固定在整行正中
+            centerButtons.centerXAnchor.constraint(equalTo: bottomRow.centerXAnchor),
+            centerButtons.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
         ])
         alertLabel.textAlignment = .center
         alertLabel.lineBreakMode = .byTruncatingTail
@@ -571,6 +606,7 @@ final class MainController: UIViewController {
             suspendedForAuto = false
             Engine.shared.wake()
         }
+        updateReverseDisplayButton()
         render()
     }
 
@@ -695,6 +731,22 @@ final class MainController: UIViewController {
         mePane.scrollToTop(animated: false)
     }
 
+    /// 整页倒屏：和上面的“翻转”无关，互不覆盖
+    @objc private func toggleReverseDisplay() {
+        DisplayOrientation.shared.toggle()
+    }
+
+    @objc private func displayOrientationChanged() {
+        updateReverseDisplayButton()
+    }
+
+    private func updateReverseDisplayButton() {
+        let on = DisplayOrientation.shared.upsideDown
+        reverseButton.setTitle(on ? "回正屏" : "倒屏", for: .normal)
+        reverseButton.setTitleColor(.ykBg, for: .normal)
+        reverseButton.backgroundColor = on ? .ykAmber : .ykAccent
+    }
+
     @objc private func openHelp() {
         navigationController?.pushViewController(HelpController(), animated: true)
     }
@@ -768,6 +820,7 @@ final class HelpController: UIViewController {
         · 两个半区各滚各的，互不影响。
         · 每块右上角一个圆按钮：▶ 重播这一栏最新一条；播放时变成 ■，点 ■ 停止。
         · “翻转”：只把上半区转 180° 给对面看，下半区不动；翻过去后同事在那一栏向上滑看历史，翻回来时回到顶部。
+        · “倒屏”：把整个页面（状态栏、两栏卡片、按钮、底部胶囊、弹窗、软键盘）整体旋转 180°，手机倒过来拿/放时你这边看仍是正的，手机底部麦克风正好朝向对方；再点“回正屏”恢复。它和“翻转”互不影响，自动模式页也有。
         · 字号和文字颜色在 设置 → 显示 里调，带实时预览。
         · 右上角“退出”：关掉后台保活省电，耳机键回到系统音乐；要用时点“开启”。
         """))

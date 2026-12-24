@@ -29,4 +29,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
         Engine.shared.start()
     }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        // 从后台/锁屏回来时，若之前开着倒屏就重新锁回倒屏方向
+        DisplayOrientation.shared.reapplyIfNeeded()
+    }
 }

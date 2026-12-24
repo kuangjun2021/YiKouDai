@@ -142,6 +142,7 @@ final class AutoController: UIViewController {
                                          radius: 14, height: 52)
     private let noticeLabel = makeLabel("", size: 12, color: .ykAmber, lines: 2)
     private let flipButton = UIButton(type: .system)
+    private let reverseButton = UIButton(type: .system)
     private var flipped = false
     private var lastMediaKeyAt: Double = 0
 
@@ -202,14 +203,31 @@ final class AutoController: UIViewController {
         flipButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
         flipButton.addTarget(self, action: #selector(flipPane), for: .touchUpInside)
 
+        reverseButton.setTitle("倒屏", for: .normal)
+        reverseButton.setTitleColor(.ykBg, for: .normal)
+        reverseButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        reverseButton.backgroundColor = .ykAccent
+        reverseButton.layer.cornerRadius = 12
+        reverseButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        reverseButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        reverseButton.addTarget(self, action: #selector(toggleReverseDisplay), for: .touchUpInside)
+        updateReverseDisplayButton()
+        NotificationCenter.default.addObserver(self, selector: #selector(displayOrientationChanged),
+                                               name: DisplayOrientation.didChange, object: nil)
+
         let helpButton = makeSmallPill("操作说明")
         helpButton.addTarget(self, action: #selector(openHelp), for: .touchUpInside)
         let historyButton = makeSmallPill("对话记录")
         historyButton.addTarget(self, action: #selector(openHistory), for: .touchUpInside)
+        let centerButtons = UIStackView(arrangedSubviews: [flipButton, reverseButton])
+        centerButtons.axis = .horizontal
+        centerButtons.alignment = .center
+        centerButtons.spacing = 8
+        centerButtons.translatesAutoresizingMaskIntoConstraints = false
         let bottomRow = UIView()
         bottomRow.translatesAutoresizingMaskIntoConstraints = false
         bottomRow.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        for item in [helpButton, flipButton, historyButton] {
+        for item in [helpButton, centerButtons, historyButton] {
             item.translatesAutoresizingMaskIntoConstraints = false
             bottomRow.addSubview(item)
         }
@@ -218,8 +236,8 @@ final class AutoController: UIViewController {
             helpButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
             historyButton.trailingAnchor.constraint(equalTo: bottomRow.trailingAnchor),
             historyButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
-            flipButton.centerXAnchor.constraint(equalTo: bottomRow.centerXAnchor),
-            flipButton.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
+            centerButtons.centerXAnchor.constraint(equalTo: bottomRow.centerXAnchor),
+            centerButtons.centerYAnchor.constraint(equalTo: bottomRow.centerYAnchor),
         ])
 
         noticeLabel.textAlignment = .center
@@ -274,6 +292,7 @@ final class AutoController: UIViewController {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         AutoEngine.shared.refreshStandbyIfIdle()
+        updateReverseDisplayButton()
         render()
     }
 
@@ -372,6 +391,21 @@ final class AutoController: UIViewController {
         }
         flipButton.setTitle(flipped ? "翻回来" : "翻转", for: .normal)
         pane.scrollToTop()
+    }
+
+    @objc private func toggleReverseDisplay() {
+        DisplayOrientation.shared.toggle()
+    }
+
+    @objc private func displayOrientationChanged() {
+        updateReverseDisplayButton()
+    }
+
+    private func updateReverseDisplayButton() {
+        let on = DisplayOrientation.shared.upsideDown
+        reverseButton.setTitle(on ? "回正屏" : "倒屏", for: .normal)
+        reverseButton.setTitleColor(.ykBg, for: .normal)
+        reverseButton.backgroundColor = on ? .ykAmber : .ykAccent
     }
 
     @objc private func openHelp() {
