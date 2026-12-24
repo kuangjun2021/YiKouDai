@@ -128,6 +128,8 @@ final class AutoPaneView: UIView {
 // MARK: - 自动模式页面
 
 final class AutoController: UIViewController {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { DisplayOrientation.shared.mask }
+
     private let stateDot = UIView()
     private let stateLabel = makeLabel("", size: 20, color: .ykFg, weight: .semibold, lines: 1)
     private let routeLabel = makeLabel("", size: 14, color: .ykMuted)

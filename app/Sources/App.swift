@@ -8,6 +8,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    /// 窗口支持的方向由全局倒屏开关决定，避免 VC 层级默认排除倒置竖屏
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        DisplayOrientation.shared.mask
+    }
+
     func application(_ application: UIApplication,
                      configurationForConnecting connectingSceneSession: UISceneSession,
                      options connectionOptions: UIScene.ConnectionOptions) -> UISceneConfiguration {

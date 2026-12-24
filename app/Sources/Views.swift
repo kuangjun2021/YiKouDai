@@ -413,6 +413,8 @@ final class TurnPaneView: UIView {
 /// 状态行 + 工具行 + 拉满的大卡片 + 两个按钮。没有标题行，顶部直接拉满
 final class MainController: UIViewController {
 
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { DisplayOrientation.shared.mask }
+
     private let stateDot = UIView()
     private let stateLabel = makeLabel("待命", size: 24, color: .ykFg, weight: .semibold, lines: 1)
     private let meterBack = UIView()
