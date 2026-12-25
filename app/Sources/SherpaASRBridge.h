@@ -22,6 +22,17 @@ int32_t ykd_sherpa_transcribe(void *handle,
                               char *errorBuf,
                               int errorBufLen);
 
+/// 创建 Sherpa 离线 transducers（Tiny Malaysian STT：马来/英语/中文/泰米尔/混说）。
+void *ykd_sherpa_offline_create(const char *modelDir, char *errorBuf, int errorBufLen);
+void ykd_sherpa_offline_destroy(void *handle);
+int32_t ykd_sherpa_offline_transcribe(void *handle,
+                                      const float *samples,
+                                      int32_t count,
+                                      char *outText,
+                                      int32_t outCap,
+                                      char *errorBuf,
+                                      int errorBufLen);
+
 #ifdef __cplusplus
 }
 #endif

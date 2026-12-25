@@ -852,7 +852,7 @@ final class HelpController: UIViewController {
         · 设置首页“翻译引擎”可切“远端在线 / 本机离线”；离线时完全用手机识别、翻译、朗读，不连后端。
         · 第一次用切离线前，先到 设置 → 离线模型 点“准备 Whisper + ML Kit 基础模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
         · 离线模型页可在 ML Kit / NLLB 600M / NLLB 1.3B / Qwen2.5 1.5B / Qwen2.5 3B 中手动切换；NLLB/Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录即可。
-        · 离线中文识别内置 Sherpa-ONNX zh-14M：“我说”中文直接用它，又快又准；对方说仍由 Whisper 自动分辨中/英/马，若识别为中文会再用 Sherpa 精修。
+        · 离线中文识别内置 Sherpa-ONNX zh-14M：“我说”中文直接用它；“对方说”用 Tiny Malaysian STT 识别马来语/英语/中文/泰米尔语及混说，再按文字自动判断语种（中文会再用 zh-14M 精修）；Whisper 只在 Tiny 模型异常时兜底。
         · NLLB 需要 8GB 及以上内存，6GB 机型会提示内存不足、不会闪退；6GB 机型离线翻译建议用 Qwen2.5 1.5B/3B 或 ML Kit。
         · 离线模式会读取本机缓存的术语库：识别纠错、识别热词、翻译固定术语都会生效；可在离线模型页点“同步术语库”更新缓存。
         · 离线系统音色在 设置 → 朗读 → “离线模式系统音色”里换成手机里装好的中文/英语/马来语语音。

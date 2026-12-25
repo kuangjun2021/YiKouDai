@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import NaturalLanguage
 import MLKit
 import WhisperKit
 
@@ -122,6 +123,32 @@ enum OfflinePaths {
 
     static func sherpaZhFolder() -> URL? {
         for folder in [bundledSherpaZhFolder, manualSherpaZhFolder] where hasSherpaZhFiles(at: folder) {
+            return folder
+        }
+        return nil
+    }
+
+    // MARK: - 本机马来/英语/中文/泰米尔/混说识别（Tiny Malaysian STT Transducer，约 50MB，独立目录）
+    static var bundledTinyMsFolder: URL {
+        (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("sherpa-tiny-ms", isDirectory: true)
+    }
+
+    static var manualTinyMsFolder: URL {
+        root.appendingPathComponent("sherpa-tiny-ms", isDirectory: true)
+    }
+
+    static func hasTinyMsFiles(at folder: URL) -> Bool {
+        let fm = FileManager.default
+        for name in ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"] {
+            if !fm.fileExists(atPath: folder.appendingPathComponent(name).path) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func tinyMalaysianFolder() -> URL? {
+        for folder in [bundledTinyMsFolder, manualTinyMsFolder] where hasTinyMsFiles(at: folder) {
             return folder
         }
         return nil
@@ -278,6 +305,7 @@ final class OfflineASR {
 
     private var pipe: WhisperKit?
     private var sherpaHandle: UnsafeMutableRawPointer?
+    private var sherpaTinyHandle: UnsafeMutableRawPointer?
     private let sherpaQueue = DispatchQueue(label: "yikoudai.offline.sherpa", qos: .userInitiated)
     private var isLoading = false
     private var waiters: [(Error?) -> Void] = []
@@ -371,8 +399,10 @@ final class OfflineASR {
         }
     }
 
-    /// 离线识别调度：手动“我说”中文直接走 Sherpa zh-14M；其余（对方说）走 Whisper 自动语种，
-    /// 识别成中文时再用 Sherpa 重识别一遍拿更准的文字。
+    /// 离线识别调度：
+    /// - 手动“我说”中文：Sherpa zh-14M；
+    /// - “对方说”：Tiny Malaysian STT（马来/英语/中文/泰米尔/混说），按识别文字判断语种；中文再用 zh-14M 精修；
+    /// - Tiny 模型缺失/失败时回退 Whisper。
     private func recognize(samples: [Float], language: String?, prompt: String?,
                            completion: @escaping (Result<(text: String, language: String), Error>) -> Void) {
         if language == "zh", OfflinePaths.sherpaZhFolder() != nil {
@@ -388,7 +418,51 @@ final class OfflineASR {
             }
             return
         }
+        if language == nil, OfflinePaths.tinyMalaysianFolder() != nil {
+            tinyTranscribe(samples: samples) { [weak self] result in
+                switch result {
+                case .success(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                    let detected = Self.detectLanguage(text)
+                    if detected == "zh", OfflinePaths.sherpaZhFolder() != nil {
+                        self?.sherpaTranscribe(samples: samples) { zhResult in
+                            DispatchQueue.main.async {
+                                if case .success(let zhText) = zhResult {
+                                    let trimmed = zhText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        completion(.success((text: trimmed, language: "zh")))
+                                        return
+                                    }
+                                }
+                                completion(.success((text: text, language: "zh")))
+                            }
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            completion(.success((text: text, language: detected)))
+                        }
+                    }
+                default:
+                    self?.whisperTranscribe(samples: samples, language: language, prompt: prompt, completion: completion)
+                }
+            }
+            return
+        }
         whisperTranscribe(samples: samples, language: language, prompt: prompt, completion: completion)
+    }
+
+    /// 根据识别文字判断语种（Tiny Malaysian 模型本身不返回语种）；映射到 App 内部的 zh / en / ms。
+    private static func detectLanguage(_ text: String) -> String {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        if let raw = recognizer.dominantLanguage?.rawValue {
+            if raw.hasPrefix("zh") { return "zh" }
+            if raw == "ms" || raw == "id" { return "ms" }
+            if raw == "en" { return "en" }
+        }
+        if text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }) {
+            return "zh"
+        }
+        return "en"
     }
 
     private func whisperTranscribe(samples: [Float], language: String?, prompt: String?,
@@ -503,6 +577,64 @@ final class OfflineASR {
                 let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
                 DispatchQueue.main.async {
                     completion(.failure(OfflineError.missingModels(msg.isEmpty ? "Sherpa 中文识别失败" : msg)))
+                }
+                return
+            }
+            let text = String(decoding: outText.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            DispatchQueue.main.async { completion(.success(text)) }
+        }
+    }
+
+    private func tinyTranscribe(samples: [Float], completion: @escaping (Result<String, Error>) -> Void) {
+        let audio = samples
+        sherpaQueue.async { [weak self] in
+            guard let self = self else { return }
+            let handle: UnsafeMutableRawPointer
+            if let existing = self.sherpaTinyHandle {
+                handle = existing
+            } else {
+                guard let folder = OfflinePaths.tinyMalaysianFolder() else {
+                    DispatchQueue.main.async {
+                        completion(.failure(OfflineError.missingModels("未找到 Tiny Malaysian 识别模型")))
+                    }
+                    return
+                }
+                var errorBuf = [CChar](repeating: 0, count: 512)
+                let created: UnsafeMutableRawPointer? = folder.path.withCString { dir in
+                    errorBuf.withUnsafeMutableBufferPointer { buf in
+                        ykd_sherpa_offline_create(dir, buf.baseAddress!, Int32(buf.count))
+                    }
+                }
+                guard let newHandle = created else {
+                    let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    DispatchQueue.main.async {
+                        completion(.failure(OfflineError.missingModels(msg.isEmpty ? "Tiny Malaysian 模型加载失败" : msg)))
+                    }
+                    return
+                }
+                self.sherpaTinyHandle = newHandle
+                handle = newHandle
+            }
+            let capacity = 4096
+            var outText = [CChar](repeating: 0, count: capacity)
+            var errorBuf = [CChar](repeating: 0, count: 1024)
+            let count: Int32 = audio.withUnsafeBufferPointer { input in
+                outText.withUnsafeMutableBufferPointer { out in
+                    errorBuf.withUnsafeMutableBufferPointer { err in
+                        ykd_sherpa_offline_transcribe(handle,
+                                                      input.baseAddress!,
+                                                      Int32(input.count),
+                                                      out.baseAddress!,
+                                                      Int32(out.count),
+                                                      err.baseAddress!,
+                                                      Int32(err.count))
+                    }
+                }
+            }
+            if count <= 0 {
+                let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                DispatchQueue.main.async {
+                    completion(.failure(OfflineError.missingModels(msg.isEmpty ? "Tiny Malaysian 识别失败" : msg)))
                 }
                 return
             }

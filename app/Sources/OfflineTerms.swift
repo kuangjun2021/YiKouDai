@@ -121,7 +121,6 @@ final class OfflineTerms {
         lock.lock()
         let words = Array(hotwords.prefix(48))
         lock.unlock()
-        let hot = words.joined(separator: "、")
         if languageHint == "zh" {
             let defaults = ["本地离线", "离线翻译", "翻译系统"]
             var all: [String] = []
@@ -131,9 +130,7 @@ final class OfflineTerms {
             let joined = all.joined(separator: "、")
             return "以下是普通话简体中文的车间翻译对话，请使用简体中文输出。热词：" + joined
         }
-        if languageHint == nil, !hot.isEmpty {
-            return "术语热词：" + hot
-        }
+        // 自动语种（对方说）不能塞中文热词，否则会把 Whisper 的语种检测带偏成中文/泰文
         return nil
     }
 
