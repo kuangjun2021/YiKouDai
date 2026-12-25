@@ -852,7 +852,8 @@ final class HelpController: UIViewController {
         · 设置首页“翻译引擎”可切“远端在线 / 本机离线”；离线时完全用手机识别、翻译、朗读，不连后端。
         · 第一次用切离线前，先到 设置 → 离线模型 点“准备 Whisper + ML Kit 基础模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
         · 离线模型页可在 ML Kit / NLLB 600M / NLLB 1.3B / Qwen2.5 1.5B / Qwen2.5 3B 中手动切换；NLLB/Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录即可。
-        · NLLB 600M 会分阶段加载模型（省内存，首句略慢）；NLLB 1.3B 需要 8GB 以上内存，6GB 机型会提示内存不足、不会闪退。
+        · 离线中文识别内置 Sherpa-ONNX zh-14M：“我说”中文直接用它，又快又准；对方说仍由 Whisper 自动分辨中/英/马，若识别为中文会再用 Sherpa 精修。
+        · NLLB 需要 8GB 及以上内存，6GB 机型会提示内存不足、不会闪退；6GB 机型离线翻译建议用 Qwen2.5 1.5B/3B 或 ML Kit。
         · 离线模式会读取本机缓存的术语库：识别纠错、识别热词、翻译固定术语都会生效；可在离线模型页点“同步术语库”更新缓存。
         · 离线系统音色在 设置 → 朗读 → “离线模式系统音色”里换成手机里装好的中文/英语/马来语语音。
         · 马来语系统自带标准版 Amira 比较机械；到 iPhone 设置 → 辅助功能 → 朗读内容 → 声音 → 马来语 → Amira 下载“增强”版（约 91MB），App 里会自动多出 Amira（增强）可选。
@@ -1232,6 +1233,9 @@ final class OfflineSettingsController: UIViewController {
             hint += "\n\(warning)"
         }
         modelHint.text = hint
+        // Whisper 和 ML Kit 基础模型都已就绪时，不再常驻“准备模型”按钮，只保留上方状态
+        let basicsReady = OfflinePaths.whisperModelPresent && OfflinePaths.translationModelInstalled(.mlkit)
+        prepareButton.isHidden = basicsReady
         let term = OfflineTerms.shared.summary()
         termsLabel.text = term.synced
             ? "术语缓存：纠错 \(term.terms) 条 / 翻译术语 \(term.context) 条 / 热词 \(term.hotwords) 条"

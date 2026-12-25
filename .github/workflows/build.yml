@@ -25,26 +25,7 @@ jobs:
           xcodegen --version
           "$RUNNER_TEMP/bin/ldid" 2>&1 | head -2 || true
 
-
-      - name: Build iOS 16 compatible llama xcframework
-        run: |
-          git clone --depth 1 --branch b13710 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp
-          cd /tmp/llama.cpp
-          python3 - <<'PY'
-          p = 'build-xcframework.sh'
-          s = open(p).read()
-          s = s.replace('IOS_MIN_OS_VERSION=16.4', 'IOS_MIN_OS_VERSION=16.0')
-          s = s.replace('GGML_BLAS_DEFAULT=ON', 'GGML_BLAS_DEFAULT=OFF')
-          s = s.replace('-DGGML_BLAS_DEFAULT=${GGML_BLAS_DEFAULT}', '-DGGML_BLAS_DEFAULT=${GGML_BLAS_DEFAULT}\n    -DGGML_BLAS=OFF')
-          blas_lib = '        "${base_dir}/${build_dir}/ggml/src/ggml-blas/${release_dir}/libggml-blas.a"\n'
-          assert blas_lib in s, 'libggml-blas line not found in build-xcframework.sh'
-          s = s.replace(blas_lib, '')
-          open(p, 'w').write(s)
-          PY
-          ./build-xcframework.sh ios-device
-          rm -rf "$GITHUB_WORKSPACE/app/Vendor/llama.xcframework"
-          cp -R build-apple/llama.xcframework "$GITHUB_WORKSPACE/app/Vendor/llama.xcframework"
-
+      # llama.xcframework 已预先用 llama.cpp b13710 + iOS 16.0/BLAS off 编好并提交在 app/Vendor，无需每次重编（省约 7 分钟）
       - name: Generate Xcode project
         working-directory: app
         run: xcodegen generate

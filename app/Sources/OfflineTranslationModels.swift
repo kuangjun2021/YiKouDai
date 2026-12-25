@@ -36,7 +36,7 @@ enum OfflineTranslationModel: String, CaseIterable {
         case .mlkit:
             return "Google ML Kit 本机模型；速度快，中文/马来语模型首次需联网下载。"
         case .nllb600:
-            return "NLLB-200 distilled 600M INT8（encoder/decoder/with_past 三个 onnx）"
+            return "NLLB-200 distilled 600M INT8（encoder/decoder/with_past 三个 onnx；6GB 机型内存不足会闪退）"
         case .nllb1300:
             return "NLLB-200 distilled 1.3B INT8（模型更大更慢，占内存更多；本机内存不足时不运行）"
         case .qwen15:
@@ -46,17 +46,20 @@ enum OfflineTranslationModel: String, CaseIterable {
         }
     }
 
-    /// NLLB 1.3B 单是 decoder_with_past 就超过 6GB 机型的内存上限，会直接被系统终止。
+    /// NLLB ONNX 模型常驻内存很大（600M 实测峰值约 2.8GB，叠加 Whisper 后超过 6GB 机型上限），
+    /// 6GB 机型上会在系统层被直接终止；统一要求 8GB 及以上内存，避免闪退。
     var isRunnableOnThisDevice: Bool {
-        if self == .nllb1300 {
+        switch self {
+        case .nllb600, .nllb1300:
             return ProcessInfo.processInfo.physicalMemory >= UInt64(7) * 1024 * 1024 * 1024
+        default:
+            return true
         }
-        return true
     }
 
     var memoryWarning: String? {
         guard !isRunnableOnThisDevice else { return nil }
-        return "本机内存不足（需要 8GB 及以上），请改用 NLLB 600M 或 Qwen2.5"
+        return "本机内存不足（NLLB 需要 8GB 及以上内存，6GB 机型会闪退），请改用 Qwen2.5 1.5B/3B 或 ML Kit"
     }
 }
 
@@ -268,12 +271,10 @@ final class OfflineTranslationService {
                     completion(.failure(error))
                 }
             }
-        case .nllb600:
-            NLLBTranslator.shared.translate(text: text, source: source, target: target,
-                                            model: model, completion: completion)
-        case .nllb1300:
+        case .nllb600, .nllb1300:
             if let warning = model.memoryWarning {
-                completion(.failure(OfflineError.missingModels(warning)))
+                completion(.failure(NSError(domain: "yikoudai.offline", code: 1,
+                                            userInfo: [NSLocalizedDescriptionKey: warning])))
                 return
             }
             NLLBTranslator.shared.translate(text: text, source: source, target: target,

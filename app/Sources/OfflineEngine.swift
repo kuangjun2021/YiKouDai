@@ -100,6 +100,32 @@ enum OfflinePaths {
     static var whisperModelPresent: Bool {
         localWhisperFolder() != nil
     }
+
+    // MARK: - 本机中文 Sherpa-ONNX 模型（zh-14M int8，独立目录，不依赖 CallCaption）
+    static var bundledSherpaZhFolder: URL {
+        (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("sherpa-zh14m", isDirectory: true)
+    }
+
+    static var manualSherpaZhFolder: URL {
+        root.appendingPathComponent("sherpa-zh14m", isDirectory: true)
+    }
+
+    static func hasSherpaZhFiles(at folder: URL) -> Bool {
+        let fm = FileManager.default
+        for name in ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"] {
+            if !fm.fileExists(atPath: folder.appendingPathComponent(name).path) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func sherpaZhFolder() -> URL? {
+        for folder in [bundledSherpaZhFolder, manualSherpaZhFolder] where hasSherpaZhFiles(at: folder) {
+            return folder
+        }
+        return nil
+    }
 }
 
 // MARK: - 手动模式录音采样收集
@@ -251,6 +277,8 @@ final class OfflineASR {
     static let shared = OfflineASR()
 
     private var pipe: WhisperKit?
+    private var sherpaHandle: UnsafeMutableRawPointer?
+    private let sherpaQueue = DispatchQueue(label: "yikoudai.offline.sherpa", qos: .userInitiated)
     private var isLoading = false
     private var waiters: [(Error?) -> Void] = []
     private var jobs: [() -> Void] = []
@@ -332,57 +360,154 @@ final class OfflineASR {
             }
             self.jobs.append { [weak self] in
                 guard let self = self else { return }
-                self.prepare { error in
-                    if let error = error {
-                        DispatchQueue.main.async {
-                            completion(.failure(error))
-                            self.finishJob()
-                        }
-                        return
-                    }
-                    guard let pipe = self.pipe else {
-                        DispatchQueue.main.async {
-                            completion(.failure(OfflineError.notReady))
-                            self.finishJob()
-                        }
-                        return
-                    }
-                    let hint = language.flatMap { OfflineLanguage.whisperCode($0) }
-                    Task {
-                        do {
-                            var options = DecodingOptions()
-                            options.task = .transcribe
-                            options.language = hint
-                            options.usePrefillPrompt = true
-                            options.detectLanguage = (hint == nil)
-                            options.withoutTimestamps = true
-                            options.skipSpecialTokens = true
-                            options.noSpeechThreshold = 0.6
-                            options.logProbThreshold = -1.0
-                            if let promptText = promptText, !promptText.isEmpty,
-                               let tokenizer = pipe.tokenizer {
-                                let ids = tokenizer.encode(text: promptText)
-                                if !ids.isEmpty { options.promptTokens = ids }
-                            }
-                            let results = try await pipe.transcribe(audioArray: audio, decodeOptions: options)
-                            let text = results.map { $0.text }.joined(separator: " ")
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            let lang = results.compactMap { $0.language.isEmpty ? nil : $0.language }.first
-                                ?? (hint ?? "")
-                            DispatchQueue.main.async {
-                                completion(.success((text: text, language: lang)))
-                                self.finishJob()
-                            }
-                        } catch {
-                            DispatchQueue.main.async {
-                                completion(.failure(error))
-                                self.finishJob()
-                            }
-                        }
+                self.recognize(samples: audio, language: language, prompt: promptText) { result in
+                    DispatchQueue.main.async {
+                        completion(result)
+                        self.finishJob()
                     }
                 }
             }
             self.runNextJob()
+        }
+    }
+
+    /// 离线识别调度：手动“我说”中文直接走 Sherpa zh-14M；其余（对方说）走 Whisper 自动语种，
+    /// 识别成中文时再用 Sherpa 重识别一遍拿更准的文字。
+    private func recognize(samples: [Float], language: String?, prompt: String?,
+                           completion: @escaping (Result<(text: String, language: String), Error>) -> Void) {
+        if language == "zh", OfflinePaths.sherpaZhFolder() != nil {
+            sherpaTranscribe(samples: samples) { [weak self] result in
+                switch result {
+                case .success(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                    DispatchQueue.main.async {
+                        completion(.success((text: text, language: "zh")))
+                    }
+                default:
+                    self?.whisperTranscribe(samples: samples, language: language, prompt: prompt, completion: completion)
+                }
+            }
+            return
+        }
+        whisperTranscribe(samples: samples, language: language, prompt: prompt, completion: completion)
+    }
+
+    private func whisperTranscribe(samples: [Float], language: String?, prompt: String?,
+                                   completion: @escaping (Result<(text: String, language: String), Error>) -> Void) {
+        prepare { [weak self] error in
+            guard let self = self else { return }
+            if let error = error {
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            guard let pipe = self.pipe else {
+                DispatchQueue.main.async { completion(.failure(OfflineError.notReady)) }
+                return
+            }
+            let audio = samples
+            let promptText = prompt
+            let hint = language.flatMap { OfflineLanguage.whisperCode($0) }
+            Task {
+                do {
+                    var options = DecodingOptions()
+                    options.task = .transcribe
+                    options.language = hint
+                    options.usePrefillPrompt = true
+                    options.detectLanguage = (hint == nil)
+                    options.withoutTimestamps = true
+                    options.skipSpecialTokens = true
+                    options.noSpeechThreshold = 0.6
+                    options.logProbThreshold = -1.0
+                    if let promptText = promptText, !promptText.isEmpty,
+                       let tokenizer = pipe.tokenizer {
+                        let ids = tokenizer.encode(text: promptText)
+                        if !ids.isEmpty { options.promptTokens = ids }
+                    }
+                    let results = try await pipe.transcribe(audioArray: audio, decodeOptions: options)
+                    let text = results.map { $0.text }.joined(separator: " ")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lang = results.compactMap { $0.language.isEmpty ? nil : $0.language }.first
+                        ?? (hint ?? "")
+                    let normalized = OfflineLanguage.normalize(lang, fallback: hint ?? "")
+                    if normalized == "zh", OfflinePaths.sherpaZhFolder() != nil, !text.isEmpty {
+                        self.sherpaTranscribe(samples: audio) { sherpaResult in
+                            DispatchQueue.main.async {
+                                if case .success(let sherpaText) = sherpaResult {
+                                    let trimmed = sherpaText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        completion(.success((text: trimmed, language: "zh")))
+                                        return
+                                    }
+                                }
+                                completion(.success((text: text, language: lang)))
+                            }
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            completion(.success((text: text, language: lang)))
+                        }
+                    }
+                } catch {
+                    DispatchQueue.main.async { completion(.failure(error)) }
+                }
+            }
+        }
+    }
+
+    private func sherpaTranscribe(samples: [Float], completion: @escaping (Result<String, Error>) -> Void) {
+        let audio = samples
+        sherpaQueue.async { [weak self] in
+            guard let self = self else { return }
+            let handle: UnsafeMutableRawPointer
+            if let existing = self.sherpaHandle {
+                handle = existing
+            } else {
+                guard let folder = OfflinePaths.sherpaZhFolder() else {
+                    DispatchQueue.main.async {
+                        completion(.failure(OfflineError.missingModels("未找到 Sherpa 中文识别模型")))
+                    }
+                    return
+                }
+                var errorBuf = [CChar](repeating: 0, count: 512)
+                let created: UnsafeMutableRawPointer? = folder.path.withCString { dir in
+                    errorBuf.withUnsafeMutableBufferPointer { buf in
+                        ykd_sherpa_create(dir, buf.baseAddress!, Int32(buf.count))
+                    }
+                }
+                guard let newHandle = created else {
+                    let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    DispatchQueue.main.async {
+                        completion(.failure(OfflineError.missingModels(msg.isEmpty ? "Sherpa 中文识别模型加载失败" : msg)))
+                    }
+                    return
+                }
+                self.sherpaHandle = newHandle
+                handle = newHandle
+            }
+            let capacity = 4096
+            var outText = [CChar](repeating: 0, count: capacity)
+            var errorBuf = [CChar](repeating: 0, count: 1024)
+            let count: Int32 = audio.withUnsafeBufferPointer { input in
+                outText.withUnsafeMutableBufferPointer { out in
+                    errorBuf.withUnsafeMutableBufferPointer { err in
+                        ykd_sherpa_transcribe(handle,
+                                              input.baseAddress!,
+                                              Int32(input.count),
+                                              out.baseAddress!,
+                                              Int32(out.count),
+                                              err.baseAddress!,
+                                              Int32(err.count))
+                    }
+                }
+            }
+            if count <= 0 {
+                let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                DispatchQueue.main.async {
+                    completion(.failure(OfflineError.missingModels(msg.isEmpty ? "Sherpa 中文识别失败" : msg)))
+                }
+                return
+            }
+            let text = String(decoding: outText.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            DispatchQueue.main.async { completion(.success(text)) }
         }
     }
 

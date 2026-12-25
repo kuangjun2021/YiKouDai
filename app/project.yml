@@ -26,8 +26,9 @@ settings:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
       - $(SRCROOT)/Vendor/ort-spm/objectivec/include
-    MARKETING_VERSION: "0.5.61"
-    CURRENT_PROJECT_VERSION: "88"
+      - $(SRCROOT)/Vendor/SherpaOnnxC.xcframework/ios-arm64/SherpaOnnxC.framework/Headers
+    MARKETING_VERSION: "0.5.62"
+    CURRENT_PROJECT_VERSION: "89"
 
 packages:
   argmax-oss-swift:
@@ -46,6 +47,9 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+      - path: Vendor/sherpa-zh14m
+        type: folder
+        buildPhase: resources
     scheme: {}
     dependencies:
       - package: argmax-oss-swift
@@ -55,6 +59,9 @@ targets:
       - package: onnxruntime
         product: onnxruntime
       - framework: Vendor/llama.xcframework
+        embed: true
+        codeSign: false
+      - framework: Vendor/SherpaOnnxC.xcframework
         embed: true
         codeSign: false
     info:
