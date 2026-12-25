@@ -593,7 +593,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             self.log(String(format: "离线识别中（%.1f 秒音频）…", Double(samples.count) / 16000.0))
             OfflineASR.shared.transcribe(samples: samples, language: nil) { [weak self] result in
                 DispatchQueue.main.async {
-                    guard let self = self, let turn = turn, self.current === turn,
+                    guard let self = self, self.current === turn,
                           self.state == .transcribing else { return }
                     switch result {
                     case .failure(let error):
