@@ -850,9 +850,11 @@ final class HelpController: UIViewController {
 
         stack.addArrangedSubview(section("离线模式（设置 → 翻译引擎）", """
         · 设置首页“翻译引擎”可切“远端在线 / 本机离线”；离线时完全用手机识别、翻译、朗读，不连后端。
-        · 第一次用切离线前，先到 设置 → 离线模型 点“准备离线模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
-        · 电脑上先下好的 whisper-small 模型可放进 App 的 Application Support/OfflineModels/whisper-small，App 会优先用。
-        · 离线时主页面状态旁会显示“离线”；本机语种判断和朗读音色跟后端略有差异，术语库/外放增强不参与离线翻译。
+        · 第一次用切离线前，先到 设置 → 离线模型 点“准备 Whisper + ML Kit 模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
+        · 离线模型页可在 ML Kit / NLLB 600M / NLLB 1.3B / Qwen2.5 1.5B / Qwen2.5 3B 中手动切换；NLLB/Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录即可。
+        · 离线模式会读取本机缓存的术语库：识别纠错、识别热词、翻译固定术语都会生效；可在离线模型页点“同步术语库”更新缓存。
+        · 离线系统音色在 设置 → 朗读 → “离线模式系统音色”里换成手机里装好的中文/英语/马来语语音。
+        · 离线时主页面状态旁会显示“离线”；识别会自动判断中文/英语/马来语，不再固定；外放增强不参与离线朗读。
         """))
 
         stack.addArrangedSubview(section("声音设备（设置 → 声音设备）", """
@@ -1090,6 +1092,9 @@ final class SettingsHomeController: UIViewController {
             Settings.shared.model.offlineMode = engineControl.selectedSegmentIndex == 1
             Settings.shared.save()
             Engine.shared.note("翻译引擎：\(Settings.shared.model.offlineMode ? "本机离线" : "远端在线")")
+            if !Settings.shared.model.offlineMode {
+                OfflineTranslationService.shared.unloadAll()
+            }
             Engine.shared.applySession()
             AutoEngine.shared.modeDidChange()
         }, for: .valueChanged)
@@ -1159,7 +1164,12 @@ final class OfflineSettingsController: UIViewController {
     private let whisperLabel = makeLabel("", size: 14, color: .ykFg)
     private let translateLabel = makeLabel("", size: 14, color: .ykFg)
     private let statusLabel = makeLabel("", size: 13, color: .ykMuted)
-    private let prepareButton = makeButton("准备离线模型（需联网）", size: 17, weight: .semibold,
+    private let modelStack = UIStackView()
+    private let modelHint = makeLabel("", size: 12, color: .ykMuted)
+    private let termsLabel = makeLabel("", size: 13, color: .ykFg)
+    private let syncTermsButton = makeButton("同步术语库（需联网）", size: 15, weight: .medium,
+                                             radius: 12, height: 42)
+    private let prepareButton = makeButton("准备 Whisper + ML Kit 模型（需联网）", size: 17, weight: .semibold,
                                            color: .ykBg, background: .ykAccent, radius: 14, height: 50)
 
     override func viewDidLoad() {
@@ -1167,7 +1177,15 @@ final class OfflineSettingsController: UIViewController {
         title = "离线模型"
         view.backgroundColor = .ykBg
         let stack = makeForm(in: view)
-        stack.addArrangedSubview(makeLabel("离线模式需要两组模型：Whisper 识别（small，约 490MB）和 ML Kit 翻译模型（中文/马来语，各几十 MB）。首次联网下载完后，之后可以全程断网使用。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("离线模式需要 Whisper 识别模型。翻译模型可手动选择：ML Kit（首次联网下载中文/马来语模型）或本机放好的 NLLB / Qwen2.5 模型。", size: 14, color: .ykMuted))
+
+        stack.addArrangedSubview(makeLabel("离线翻译模型（可手动选择测试）", size: 15, color: .ykFg, weight: .semibold))
+        modelStack.axis = .vertical
+        modelStack.spacing = 8
+        stack.addArrangedSubview(modelStack)
+        modelHint.numberOfLines = 0
+        stack.addArrangedSubview(modelHint)
+
         whisperLabel.numberOfLines = 0
         translateLabel.numberOfLines = 0
         statusLabel.numberOfLines = 0
@@ -1176,7 +1194,13 @@ final class OfflineSettingsController: UIViewController {
         prepareButton.addTarget(self, action: #selector(prepareTapped), for: .touchUpInside)
         stack.addArrangedSubview(prepareButton)
         stack.addArrangedSubview(statusLabel)
-        stack.addArrangedSubview(makeLabel("提示：电脑上可以先下好 whisper-small 模型文件；放进手机 App 的 Application Support/OfflineModels/whisper-small 后会被优先使用。没有本地文件时会自动从 HuggingFace 下载一次。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("提示：电脑上可以先下好 whisper-small 模型文件；放进手机 App 的 Application Support/OfflineModels/whisper-small 后会被优先使用。没有本地文件时会自动从 HuggingFace 下载一次。NLLB / Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录。", size: 13, color: .ykMuted))
+
+        stack.addArrangedSubview(makeLabel("本机术语库（离线识别纠错/热词/翻译术语）", size: 15, color: .ykFg, weight: .semibold))
+        termsLabel.numberOfLines = 0
+        stack.addArrangedSubview(termsLabel)
+        syncTermsButton.addTarget(self, action: #selector(syncTermsTapped), for: .touchUpInside)
+        stack.addArrangedSubview(syncTermsButton)
         refresh()
     }
 
@@ -1188,7 +1212,61 @@ final class OfflineSettingsController: UIViewController {
     private func refresh() {
         let status = OfflineModelManager.statusText()
         whisperLabel.text = "Whisper 识别（small）：" + status.whisper
-        translateLabel.text = "翻译模型（ML Kit）：" + status.translate
+        translateLabel.text = "ML Kit 翻译模型：" + status.translate
+        buildModelRows()
+        let selected = OfflineTranslationService.shared.selectedModel
+        let installed = OfflinePaths.translationModelInstalled(selected) ? "已安装" : "未找到模型文件"
+        modelHint.text = "当前：\(selected.title)（\(installed)）\n\(selected.detail)\n路径：\(OfflinePaths.translationLocationDescription(selected))"
+        let term = OfflineTerms.shared.summary()
+        termsLabel.text = term.synced
+            ? "术语缓存：纠错 \(term.terms) 条 / 翻译术语 \(term.context) 条 / 热词 \(term.hotwords) 条"
+            : "术语缓存：还没有同步过（联网后点下面同步一次）"
+    }
+
+    private func buildModelRows() {
+        modelStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let selected = OfflineTranslationService.shared.selectedModel
+        for model in OfflineTranslationModel.allCases {
+            let installed = OfflinePaths.translationModelInstalled(model)
+            let mark = model == selected ? "✓ " : ""
+            let state = installed ? "已安装" : "未安装"
+            let button = makeButton("\(mark)\(model.title)  ·  \(state)", size: 14, weight: .semibold,
+                                    color: model == selected ? .ykBg : .ykFg,
+                                    background: model == selected ? .ykAccent : .ykCard,
+                                    radius: 10, height: 42)
+            button.contentHorizontalAlignment = .left
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+            button.addAction(UIAction { [weak self] _ in self?.selectModel(model) }, for: .touchUpInside)
+            modelStack.addArrangedSubview(button)
+        }
+    }
+
+    private func selectModel(_ model: OfflineTranslationModel) {
+        Settings.shared.model.offlineTranslationModel = model.rawValue
+        Settings.shared.save()
+        OfflineTranslationService.shared.modelChanged()
+        statusLabel.text = OfflinePaths.translationModelInstalled(model)
+            ? "已切换到 \(model.title)"
+            : "已选 \(model.title)，但还没找到模型文件"
+        refresh()
+    }
+
+    @objc private func syncTermsTapped() {
+        syncTermsButton.isEnabled = false
+        statusLabel.text = "正在同步术语库…"
+        TermsStore.shared.load { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.syncTermsButton.isEnabled = true
+                switch result {
+                case .failure(let error):
+                    self.statusLabel.text = "同步术语库失败：\(error.localizedDescription)"
+                case .success:
+                    self.statusLabel.text = "术语库已缓存到本机，离线时也会生效"
+                }
+                self.refresh()
+            }
+        }
     }
 
     @objc private func prepareTapped() {
@@ -2399,6 +2477,8 @@ final class SpeechController: UIViewController {
     private let resultLabel = makeLabel("", size: 14, color: .ykMuted)
     private let voiceStack = UIStackView()
     private let voiceHint = makeLabel("", size: 13, color: .ykMuted)
+    private let offlineVoiceStack = UIStackView()
+    private let offlineVoiceHint = makeLabel("", size: 13, color: .ykMuted)
     private var voiceOptions: [String: [String]] = [
         "zh": ["huayan", "huayanlow", "chaowen", "xiaoya"],
         "en": ["lessac", "lessaclow", "amy", "ryan", "ryanlow", "joe", "danny"],
@@ -2428,7 +2508,16 @@ final class SpeechController: UIViewController {
         stack.addArrangedSubview(makeRow("翻译时套用术语库", termsSwitch))
         stack.addArrangedSubview(makeLabel("只影响翻译和朗读时的术语纠错；识别热词由后端统一管理。", size: 13, color: .ykMuted))
 
-        stack.addArrangedSubview(makeLabel("音色", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("离线模式系统音色（手机自带语音，可换）", size: 13, color: .ykMuted))
+        offlineVoiceStack.axis = .vertical
+        offlineVoiceStack.spacing = 8
+        stack.addArrangedSubview(offlineVoiceStack)
+        offlineVoiceHint.numberOfLines = 0
+        offlineVoiceHint.text = "离线模式用手机系统语音；点一行选择已安装的音色，没有选就用系统默认。"
+        stack.addArrangedSubview(offlineVoiceHint)
+        buildOfflineVoiceRows()
+
+        stack.addArrangedSubview(makeLabel("在线模式音色（后端，仅远端模式使用）", size: 13, color: .ykMuted))
         voiceStack.axis = .vertical
         voiceStack.spacing = 8
         stack.addArrangedSubview(voiceStack)
@@ -2462,14 +2551,70 @@ final class SpeechController: UIViewController {
     }
 
     private func preview(_ lang: String) {
-        resultLabel.text = Engine.langName(lang) + "：正在向后端要声音，最长等 90 秒…"
+        let offline = Settings.shared.model.offlineMode
+        resultLabel.text = Engine.langName(lang) + (offline ? "：正在用系统音色朗读…" : "：正在向后端要声音，最长等 90 秒…")
         Engine.shared.previewSpeech(lang: lang) { [weak self] text in
             self?.resultLabel.text = text
         }
     }
 
+    private func buildOfflineVoiceRows() {
+        offlineVoiceStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let model = Settings.shared.model
+        let rows: [(String, String, String)] = [
+            ("中文音色", "zh", model.offlineVoiceZh),
+            ("英语音色", "en", model.offlineVoiceEn),
+            ("马来语音色", "ms", model.offlineVoiceMs),
+        ]
+        for (title, lang, current) in rows {
+            let name: String
+            if current.isEmpty {
+                name = "系统默认"
+            } else if let voice = AVSpeechSynthesisVoice(identifier: current) {
+                name = OfflineVoiceCatalog.label(voice)
+            } else {
+                name = "原选择不可用（系统默认）"
+            }
+            let button = makeButton(name, size: 14, weight: .medium, radius: 11, height: 36)
+            button.contentHorizontalAlignment = .trailing
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+            button.addAction(UIAction { [weak self] _ in self?.chooseOfflineVoice(lang) }, for: .touchUpInside)
+            offlineVoiceStack.addArrangedSubview(makeRow(title, button))
+        }
+    }
+
+    private func chooseOfflineVoice(_ lang: String) {
+        let list = OfflineVoiceCatalog.voices(for: lang)
+        let sheet = UIAlertController(title: Engine.langName(lang) + "系统音色",
+                                      message: list.isEmpty ? "没有找到该语言的系统音色，将使用系统默认/回退音色" : "点一个就用它（离线模式）",
+                                      preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "系统默认", style: .default) { [weak self] _ in
+            OfflineVoiceCatalog.setSelectedIdentifier("", for: lang)
+            self?.buildOfflineVoiceRows()
+            self?.offlineVoiceHint.text = "已恢复系统默认 \(Engine.langName(lang)) 音色"
+        })
+        for voice in list {
+            sheet.addAction(UIAlertAction(title: OfflineVoiceCatalog.label(voice), style: .default) { [weak self] _ in
+                OfflineVoiceCatalog.setSelectedIdentifier(voice.identifier, for: lang)
+                self?.buildOfflineVoiceRows()
+                self?.offlineVoiceHint.text = "已选 \(OfflineVoiceCatalog.label(voice))，点下面“\(Engine.langName(lang))”试听"
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = offlineVoiceStack
+            pop.sourceRect = offlineVoiceStack.bounds
+        }
+        present(sheet, animated: true)
+    }
+
     /// 从后端 /v1/config 拿音色列表；拿不到就用内置的
     private func loadVoices() {
+        if Settings.shared.model.offlineMode {
+            voiceHint.text = "当前是本机离线模式，播放用的是上面的系统音色；后端音色只在远端模式生效。"
+            buildVoiceRows()
+            return
+        }
         voiceHint.text = "正在从后端取音色…"
         Backend.shared.config { [weak self] result in
             DispatchQueue.main.async {

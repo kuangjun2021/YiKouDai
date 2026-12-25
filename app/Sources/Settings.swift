@@ -55,6 +55,12 @@ final class Settings {
         var upload8k = false
         // 离线模式：true = 本机识别/翻译/朗读（不连后端）；false = 原来的远端后端
         var offlineMode = false
+        // 离线翻译模型：mlkit / nllb600 / nllb1300 / qwen15 / qwen3
+        var offlineTranslationModel = "mlkit"
+        // 离线朗读系统音色（AVSpeechSynthesisVoice.identifier），空串 = 系统默认
+        var offlineVoiceZh = ""
+        var offlineVoiceEn = ""
+        var offlineVoiceMs = ""
 
         init() {}
 
@@ -90,6 +96,10 @@ final class Settings {
             if let v = try c.decodeIfPresent(Bool.self, forKey: .allowBluetoothMic) { allowBluetoothMic = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .upload8k) { upload8k = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .offlineMode) { offlineMode = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .offlineTranslationModel) { offlineTranslationModel = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceZh) { offlineVoiceZh = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceEn) { offlineVoiceEn = v }
+            if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceMs) { offlineVoiceMs = v }
         }
     }
 

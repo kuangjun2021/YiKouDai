@@ -321,9 +321,10 @@ final class OfflineASR {
         }
     }
 
-    func transcribe(samples: [Float], language: String? = nil,
+    func transcribe(samples: [Float], language: String? = nil, prompt: String? = nil,
                     completion: @escaping (Result<(text: String, language: String), Error>) -> Void) {
         let audio = samples
+        let promptText = prompt
         DispatchQueue.main.async {
             guard audio.count >= 1600 else {
                 completion(.failure(OfflineError.noSpeech))
@@ -358,6 +359,11 @@ final class OfflineASR {
                             options.skipSpecialTokens = true
                             options.noSpeechThreshold = 0.6
                             options.logProbThreshold = -1.0
+                            if let promptText = promptText, !promptText.isEmpty,
+                               let tokenizer = pipe.tokenizer {
+                                let ids = tokenizer.encode(text: promptText)
+                                if !ids.isEmpty { options.promptTokens = ids }
+                            }
                             let results = try await pipe.transcribe(audioArray: audio, decodeOptions: options)
                             let text = results.map { $0.text }.joined(separator: " ")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -537,6 +543,79 @@ final class OfflineTranslator {
     }
 }
 
+// MARK: - 离线朗读系统音色目录
+
+enum OfflineVoiceCatalog {
+    static func voices(for lang: String) -> [AVSpeechSynthesisVoice] {
+        let prefix: String
+        switch lang {
+        case "zh": prefix = "zh"
+        case "ms": prefix = "ms"
+        default: prefix = "en"
+        }
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.lowercased().hasPrefix(prefix) }
+            .sorted { a, b in
+                if a.quality.rawValue != b.quality.rawValue {
+                    return a.quality.rawValue > b.quality.rawValue
+                }
+                return a.name < b.name
+            }
+    }
+
+    static func label(_ voice: AVSpeechSynthesisVoice) -> String {
+        let quality: String
+        switch voice.quality {
+        case .premium: quality = "优质"
+        case .enhanced: quality = "增强"
+        default: quality = "标准"
+        }
+        return "\(voice.name)（\(quality)，\(voice.language)）"
+    }
+
+    static func selectedIdentifier(for lang: String) -> String {
+        let model = Settings.shared.model
+        switch lang {
+        case "zh": return model.offlineVoiceZh
+        case "ms": return model.offlineVoiceMs
+        default: return model.offlineVoiceEn
+        }
+    }
+
+    static func setSelectedIdentifier(_ identifier: String, for lang: String) {
+        var model = Settings.shared.model
+        switch lang {
+        case "zh": model.offlineVoiceZh = identifier
+        case "ms": model.offlineVoiceMs = identifier
+        default: model.offlineVoiceEn = identifier
+        }
+        Settings.shared.model = model
+        Settings.shared.save()
+    }
+
+    static func languageCode(for lang: String) -> String {
+        switch lang {
+        case "zh": return "zh-CN"
+        case "ms": return "ms-MY"
+        default: return "en-US"
+        }
+    }
+
+    /// 返回选中的系统语音；选过但系统里已不存在时标记 missingSelected，方便日志提示
+    static func selectedVoice(for lang: String) -> (voice: AVSpeechSynthesisVoice?, missingSelected: Bool) {
+        let code = languageCode(for: lang)
+        let identifier = selectedIdentifier(for: lang)
+        if !identifier.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: identifier) {
+            return (voice, false)
+        }
+        let missing = !identifier.isEmpty
+        if let voice = AVSpeechSynthesisVoice(language: code) {
+            return (voice, missing)
+        }
+        return (voices(for: lang).first, missing)
+    }
+}
+
 // MARK: - 离线朗读（系统 AVSpeechSynthesizer）
 
 final class OfflineTTS: NSObject, AVSpeechSynthesizerDelegate {
@@ -570,8 +649,16 @@ final class OfflineTTS: NSObject, AVSpeechSynthesizerDelegate {
             }
             let utterance = AVSpeechUtterance(string: trimmed)
             let languageCode = Self.voiceLanguage(for: lang)
-            if let voice = AVSpeechSynthesisVoice(language: languageCode) {
+            let selection = OfflineVoiceCatalog.selectedVoice(for: lang)
+            if let voice = selection.voice {
                 utterance.voice = voice
+                if selection.missingSelected {
+                    let key = "selected-\(languageCode)"
+                    if !self.loggedMissingVoices.contains(key) {
+                        self.loggedMissingVoices.insert(key)
+                        Engine.shared.note("离线朗读：之前选的 \(languageCode) 音色不存在，改用 \(voice.name)")
+                    }
+                }
             } else {
                 utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
                 if !self.loggedMissingVoices.contains(languageCode) {

@@ -7,8 +7,21 @@ final class TermsStore {
 
     private init() {}
 
+    /// 联网时读后端并缓存到本机；后端不可用时回退最近一次缓存，离线模式也能看到/使用术语
     func load(done: @escaping (Result<[String: Any], Error>) -> Void) {
-        Backend.shared.knowledge(done: done)
+        Backend.shared.knowledge { result in
+            switch result {
+            case .success(let obj):
+                OfflineTerms.shared.writeCache(obj)
+                done(.success(obj))
+            case .failure(let error):
+                if let cached = OfflineTerms.shared.cachedKnowledge() {
+                    done(.success(cached))
+                } else {
+                    done(.failure(error))
+                }
+            }
+        }
     }
 
     func save(category: String, items: Any,

@@ -2,7 +2,7 @@ name: YiKouDai
 options:
   bundleIdPrefix: com.laoda
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "16.4"
   createIntermediateGroups: true
 
 settings:
@@ -19,16 +19,25 @@ settings:
     SWIFT_TREAT_WARNINGS_AS_ERRORS: "NO"
     GCC_TREAT_WARNINGS_AS_ERRORS: "NO"
     SWIFT_OBJC_BRIDGING_HEADER: Sources/YiKouDai-Bridging-Header.h
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
-    MARKETING_VERSION: "0.5.58"
-    CURRENT_PROJECT_VERSION: "85"
+    MARKETING_VERSION: "0.5.59"
+    CURRENT_PROJECT_VERSION: "86"
 
 packages:
   argmax-oss-swift:
     url: https://github.com/argmaxinc/argmax-oss-swift.git
     exactVersion: 1.2.0
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers.git
+    exactVersion: 1.4.0
+  onnxruntime:
+    url: https://github.com/mirrorar/onnxruntime-swift-package-manager.git
+    exactVersion: 1.24.2-mirrorar.1
 
 targets:
   YiKouDai:
@@ -41,6 +50,13 @@ targets:
     dependencies:
       - package: argmax-oss-swift
         product: WhisperKit
+      - package: swift-transformers
+        product: Tokenizers
+      - package: onnxruntime
+        product: onnxruntime
+      - framework: Vendor/llama.xcframework
+        embed: true
+        codeSign: false
     info:
       path: YiKouDai/Info.plist
       properties:

@@ -594,18 +594,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             log("离线录音已到 30 秒上限，后面的内容没有录进去")
         }
         log(String(format: "离线识别中（%.1f 秒音频）…", Double(samples.count) / 16000.0))
-        // 手动“我说”按设计就是中文，固定中文提示，避免短句/噪声下 Whisper 误判语种走错翻译方向；
-        // 对方语言在设置里固定为 en/ms 时也直接锁定，只有“自动跟随”才让 Whisper 检测
-        let configuredThemLang = Settings.shared.model.theirLanguage
-        let hint: String?
-        if turn.who == .me {
-            hint = "zh"
-        } else if configuredThemLang == "en" || configuredThemLang == "ms" {
-            hint = configuredThemLang
-        } else {
-            hint = nil
-        }
-        OfflineASR.shared.transcribe(samples: samples, language: hint) { [weak self] result in
+        // “我说”按设计是中文，用中文提示+热词提高准确度；
+        // “对方说”和远端模式一致，不固定语种，由 Whisper 自动识别中文/英语/马来语
+        let hint: String? = turn.who == .me ? "zh" : nil
+        OfflineASR.shared.transcribe(samples: samples, language: hint,
+                                     prompt: OfflineTerms.shared.whisperPrompt(languageHint: hint)) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.current === turn,
                       self.state == .transcribing else { return }
@@ -614,13 +607,12 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                     self.log("离线识别失败：\(error.localizedDescription)")
                     self.abort(tone: .error)
                 case .success(let out):
-                    let text = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else {
+                    let rawText = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !rawText.isEmpty else {
                         self.log("没听清")
                         self.abort(tone: .error)
                         return
                     }
-                    turn.text = text
                     let detected: String
                     if let hint = hint {
                         detected = hint
@@ -629,10 +621,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                                                              fallback: turn.who == .me ? "zh" : self.lastTheirLanguage)
                     }
                     turn.source = detected
-                    if turn.who == .them && (hint != nil || !out.language.isEmpty) && detected != "zh" {
+                    turn.text = OfflineTerms.shared.applyRecognition(rawText, language: detected)
+                    if turn.who == .them && !out.language.isEmpty && detected != "zh" {
                         self.lastTheirLanguage = detected
                     }
-                    self.log("离线听到（\(Self.langName(turn.source))）：\(text)")
+                    self.log("离线听到（\(Self.langName(turn.source))）：\(turn.text)")
                     self.setState(.translating)
                     self.translateOffline(turn)
                 }
@@ -735,11 +728,12 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             })
     }
 
-    /// 离线翻译：用 ML Kit 本地模型，结果结构保持和远端一样；随后用系统 TTS 朗读
+    /// 离线翻译：按设置选择 ML Kit / NLLB / Qwen，结果结构保持和远端一样；随后用系统 TTS 朗读
     private func translateOffline(_ turn: Turn) {
         let targets = turn.who == .me ? ["en", "ms"] : ["zh"]
         let started = Date()
-        OfflineTranslator.shared.translate(text: turn.text, source: turn.source, targets: targets) { [weak self] result in
+        let modelTitle = OfflineTranslationService.shared.selectedModel.title
+        OfflineTranslationService.shared.translate(text: turn.text, source: turn.source, targets: targets) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.current === turn, self.state == .translating else { return }
                 switch result {
@@ -748,7 +742,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                     self.abort(tone: .error)
                 case .success(let translations):
                     turn.translations = translations
-                    self.log(String(format: "离线翻译用了 %.2f 秒", Date().timeIntervalSince(started)))
+                    self.log("离线翻译（\(modelTitle)）用了 \(String(format: "%.2f", Date().timeIntervalSince(started))) 秒")
                     self.speakOffline(turn)
                 }
             }

@@ -502,7 +502,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         onNotice?()
         onStateChange?()
         log(String(format: "离线识别中（%.1f 秒）…", Double(samples.count) / 16000.0))
-        OfflineASR.shared.transcribe(samples: samples, language: nil) { [weak self] result in
+        OfflineASR.shared.transcribe(samples: samples, language: nil,
+                                     prompt: OfflineTerms.shared.whisperPrompt(languageHint: nil)) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.listening, self.pageActive,
                       self.offlineGeneration == generation, self.state == .recognizing else { return }
@@ -514,14 +515,15 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                     self.offlineVAD.reset()
                     self.restore(.listening)
                 case .success(let out):
-                    let text = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else {
+                    let rawText = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !rawText.isEmpty else {
                         self.log("离线：没听清")
                         self.offlineVAD.reset()
                         self.restore(.listening)
                         return
                     }
                     let source = OfflineLanguage.normalize(out.language, fallback: self.targetLang)
+                    let text = OfflineTerms.shared.applyRecognition(rawText, language: source)
                     let who: Engine.Who = source == "zh" ? .me : .them
                     let target = who == .me ? self.targetLang : "zh"
                     let turn = Turn(who: who, source: source, target: target)
@@ -541,7 +543,8 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
 
     private func translateOffline(_ turn: Turn, generation: Int) {
         let started = Date()
-        OfflineTranslator.shared.translate(text: turn.text, source: turn.source, targets: [turn.target]) { [weak self] result in
+        let modelTitle = OfflineTranslationService.shared.selectedModel.title
+        OfflineTranslationService.shared.translate(text: turn.text, source: turn.source, targets: [turn.target]) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.listening, self.pageActive,
                       self.offlineGeneration == generation, self.current === turn else { return }
@@ -561,7 +564,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                         self.restore(.listening)
                         return
                     }
-                    self.log(String(format: "离线译文（%.1f 秒）：%@", Date().timeIntervalSince(started), text))
+                    self.log("离线译文（\(modelTitle)，\(String(format: "%.1f", Date().timeIntervalSince(started))) 秒）：\(text)")
                     turn.translation = text
                     self.onTurnsChange?()
                     if self.state == .translating {

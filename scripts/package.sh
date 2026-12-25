@@ -22,6 +22,21 @@ fi
 
 echo "== 伪签名 =="
 ldid -S"$ENT" "$APP/YiKouDai"
+# 内嵌动态框架（llama.cpp）也要伪签名，否则越狱机启动会因未签名框架闪退
+if [ -d "$APP/Frameworks" ]; then
+  for fw in "$APP/Frameworks"/*.framework; do
+    [ -d "$fw" ] || continue
+    FW_BIN="$(basename "$fw" .framework)"
+    if [ -f "$fw/Info.plist" ]; then
+      PL_BIN="$(plutil -extract CFBundleExecutable raw -o - "$fw/Info.plist" 2>/dev/null || true)"
+      [ -n "$PL_BIN" ] && FW_BIN="$PL_BIN"
+    fi
+    if [ -f "$fw/$FW_BIN" ]; then
+      chmod 0755 "$fw/$FW_BIN"
+      ldid -S "$fw/$FW_BIN"
+    fi
+  done
+fi
 
 echo "== 组装 deb =="
 rm -rf "$PKG"
