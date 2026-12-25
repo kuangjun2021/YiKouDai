@@ -21,6 +21,8 @@ if [ ! -f "$ENT" ]; then
 fi
 
 echo "== 伪签名 =="
+# 去掉 SPM 带进来的空壳 onnxruntime.framework（ORT 静态代码已在主程序里，此框架没有加载）
+rm -rf "$APP/Frameworks/onnxruntime.framework"
 ldid -S"$ENT" "$APP/YiKouDai"
 # 内嵌动态框架（llama.cpp）也要伪签名，否则越狱机启动会因未签名框架闪退
 if [ -d "$APP/Frameworks" ]; then

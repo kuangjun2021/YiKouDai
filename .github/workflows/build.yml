@@ -12,7 +12,24 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install tools
-        run: brew install xcodegen ldid dpkg cocoapods
+        run: brew install xcodegen ldid dpkg cocoapods cmake
+
+
+      - name: Build iOS 16 compatible llama xcframework
+        run: |
+          git clone --depth 1 --branch b13710 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp
+          cd /tmp/llama.cpp
+          python3 - <<'PY'
+          p = 'build-xcframework.sh'
+          s = open(p).read()
+          s = s.replace('IOS_MIN_OS_VERSION=16.4', 'IOS_MIN_OS_VERSION=16.0')
+          s = s.replace('GGML_BLAS_DEFAULT=ON', 'GGML_BLAS_DEFAULT=OFF')
+          s = s.replace('-DGGML_BLAS_DEFAULT=${GGML_BLAS_DEFAULT}', '-DGGML_BLAS_DEFAULT=${GGML_BLAS_DEFAULT}\n    -DGGML_BLAS=OFF')
+          open(p, 'w').write(s)
+          PY
+          ./build-xcframework.sh ios-device
+          rm -rf "$GITHUB_WORKSPACE/app/Vendor/llama.xcframework"
+          cp -R build-apple/llama.xcframework "$GITHUB_WORKSPACE/app/Vendor/llama.xcframework"
 
       - name: Generate Xcode project
         working-directory: app
