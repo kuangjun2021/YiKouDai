@@ -199,8 +199,13 @@ final class OfflineVAD {
     private let preRollLimit = 4800      // 0.3s 预卷，避免吃开头
     private let minSegment = 6400        // 0.4s
     private let maxSegment = 16000 * 25  // 单段最长 25 秒（Whisper 单窗 30 秒）
-    private let endSilence = 14400       // 0.9s 静音收尾
     private let startFloor: Float = 0.012
+
+    /// 句尾静音判定时长：设置里可调 0.3 / 0.5 / 0.9 / 1.5 / 2.0 秒，默认 0.9 秒
+    private var endSilence: Int {
+        let seconds = max(0.3, min(3.0, Settings.shared.model.offlineAutoEndSilence))
+        return Int(seconds * sampleRate)
+    }
 
     private var pending: [Float] = []
     private var preRoll: [Float] = []
@@ -320,6 +325,105 @@ final class OfflineASR {
 
     var isReady: Bool { pipe != nil }
 
+    /// 离线开始监听前预热实际要用的模型：Tiny Malaysian + zh-14M（有内置模型时不再白加载 Whisper）
+    func prewarm(completion: ((Error?) -> Void)? = nil) {
+        let hasTiny = OfflinePaths.tinyMalaysianFolder() != nil
+        let hasZh = OfflinePaths.sherpaZhFolder() != nil
+        if !hasTiny && !hasZh {
+            prepare(completion: completion)
+            return
+        }
+        let started = Date()
+        sherpaQueue.async { [weak self] in
+            guard let self = self else { return }
+            var ok = true
+            if hasZh, self.loadSherpaZhLocked() == nil { ok = false }
+            if hasTiny, self.loadTinyLocked() == nil { ok = false }
+            let elapsed = Date().timeIntervalSince(started)
+            DispatchQueue.main.async {
+                Engine.shared.note(String(format: "离线识别模型预热完成（%.1f 秒）", elapsed))
+                if ok {
+                    completion?(nil)
+                } else {
+                    completion?(OfflineError.missingModels("离线识别模型预热失败"))
+                }
+            }
+        }
+    }
+
+    /// 释放已加载的 Sherpa 识别模型内存（设置页按钮用）
+    func releaseModels(completion: (() -> Void)? = nil) {
+        sherpaQueue.async { [weak self] in
+            guard let self = self else { return }
+            if let handle = self.sherpaHandle {
+                ykd_sherpa_destroy(handle)
+                self.sherpaHandle = nil
+            }
+            if let handle = self.sherpaTinyHandle {
+                ykd_sherpa_offline_destroy(handle)
+                self.sherpaTinyHandle = nil
+            }
+            DispatchQueue.main.async {
+                Engine.shared.note("已释放离线识别模型内存")
+                completion?()
+            }
+        }
+    }
+
+    /// 必须在 sherpaQueue 上调用
+    private func loadSherpaZhLocked() -> UnsafeMutableRawPointer? {
+        if let existing = sherpaHandle { return existing }
+        guard let folder = OfflinePaths.sherpaZhFolder() else { return nil }
+        var errorBuf = [CChar](repeating: 0, count: 512)
+        let created: UnsafeMutableRawPointer? = folder.path.withCString { dir in
+            errorBuf.withUnsafeMutableBufferPointer { buf in
+                ykd_sherpa_create(dir, buf.baseAddress!, Int32(buf.count))
+            }
+        }
+        guard let handle = created else {
+            let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            DispatchQueue.main.async {
+                Engine.shared.note("离线识别：Sherpa 中文模型加载失败：\(msg)")
+            }
+            return nil
+        }
+        sherpaHandle = handle
+        DispatchQueue.main.async { Engine.shared.note("离线识别：Sherpa 中文模型已加载（zh-14M）") }
+        return handle
+    }
+
+    /// 必须在 sherpaQueue 上调用
+    private func loadTinyLocked() -> UnsafeMutableRawPointer? {
+        if let existing = sherpaTinyHandle { return existing }
+        guard let folder = OfflinePaths.tinyMalaysianFolder() else { return nil }
+        var errorBuf = [CChar](repeating: 0, count: 512)
+        let created: UnsafeMutableRawPointer? = folder.path.withCString { dir in
+            errorBuf.withUnsafeMutableBufferPointer { buf in
+                ykd_sherpa_offline_create(dir, buf.baseAddress!, Int32(buf.count))
+            }
+        }
+        guard let handle = created else {
+            let msg = String(decoding: errorBuf.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            DispatchQueue.main.async {
+                Engine.shared.note("离线识别：Tiny Malaysian 模型加载失败：\(msg)")
+            }
+            return nil
+        }
+        sherpaTinyHandle = handle
+        DispatchQueue.main.async { Engine.shared.note("离线识别：Tiny Malaysian 模型已加载") }
+        return handle
+    }
+
+    /// 过滤 Tiny Malaysian 在静音/提示音上输出的音效标注（如 [MUSIC PLAYING]、[BEEP]、[发出哔声]）
+    private static func stripSoundTags(_ text: String) -> String {
+        var out = text
+        for pattern in ["\\[[^\\]]*\\]", "【[^】]*】"] {
+            out = out.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        out = out.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 准备 Whisper 模型：优先用 Application Support/OfflineModels/whisper-small（手工放进去的），
     /// 没有就按 WhisperKit 默认方式从 HuggingFace 下载一次（需要联网）。
     func prepare(completion: ((Error?) -> Void)? = nil) {
@@ -425,7 +529,15 @@ final class OfflineASR {
         if language == nil, OfflinePaths.tinyMalaysianFolder() != nil {
             tinyTranscribe(samples: samples) { [weak self] result in
                 switch result {
-                case .success(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                case .success(let rawText):
+                    let text = Self.stripSoundTags(rawText)
+                    guard !text.isEmpty else {
+                        // 只有 [MUSIC PLAYING] / [BEEP] / [发出哔声] 这类音效标注，按没听清处理
+                        DispatchQueue.main.async {
+                            completion(.success((text: "", language: "en")))
+                        }
+                        return
+                    }
                     let detected = Self.detectLanguage(text)
                     if detected == "zh", OfflinePaths.sherpaZhFolder() != nil {
                         self?.sherpaTranscribe(samples: samples) { zhResult in

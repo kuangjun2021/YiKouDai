@@ -192,6 +192,23 @@ final class OfflineTranslationService {
         unloadAll()
     }
 
+    /// 离线开始监听前预热当前翻译模型（ML Kit 准备模型；Qwen 提前加载 GGUF），避免第一句冷启动等待
+    func prewarm(completion: (() -> Void)? = nil) {
+        let model = selectedModel
+        switch model {
+        case .mlkit:
+            OfflineTranslator.shared.prepare { _ in
+                DispatchQueue.main.async { completion?() }
+            }
+        case .qwen15, .qwen3:
+            QwenTranslator.shared.prewarm(model: model) { _ in
+                DispatchQueue.main.async { completion?() }
+            }
+        default:
+            DispatchQueue.main.async { completion?() }
+        }
+    }
+
     func translate(text: String, source: String, targets: [String],
                    completion: @escaping (Result<[String: String], Error>) -> Void) {
         DispatchQueue.main.async {
@@ -460,6 +477,18 @@ final class QwenTranslator {
     func unload() {
         queue.sync {
             cleanupLocked()
+        }
+    }
+
+    /// 预热：提前加载 GGUF/上下文，不生成译文；失败也没关系，真正翻译时还会再试
+    func prewarm(model wanted: OfflineTranslationModel, completion: @escaping (Error?) -> Void) {
+        queue.async {
+            do {
+                try self.ensureLoaded(model: wanted)
+                DispatchQueue.main.async { completion(nil) }
+            } catch {
+                DispatchQueue.main.async { completion(error) }
+            }
         }
     }
 

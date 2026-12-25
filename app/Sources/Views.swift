@@ -114,7 +114,7 @@ func makeTermPill(_ title: String, background: UIColor) -> UIButton {
     return button
 }
 
-private func makeRow(_ title: String, _ control: UIView) -> UIView {
+func makeRow(_ title: String, _ control: UIView) -> UIView {
     let label = makeLabel(title, size: 16, color: .ykFg)
     let stack = UIStackView(arrangedSubviews: [label, control])
     stack.axis = .horizontal
@@ -854,7 +854,8 @@ final class HelpController: UIViewController {
         · 离线模型页可在 ML Kit / NLLB 600M / NLLB 1.3B / Qwen2.5 1.5B / Qwen2.5 3B 中手动切换；NLLB/Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录即可。
         · 离线中文识别内置 Sherpa-ONNX zh-14M：“我说”中文直接用它；“对方说”用 Tiny Malaysian STT 识别马来语/英语/中文/泰米尔语及混说，再按文字自动判断语种（中文会再用 zh-14M 精修）；Whisper 只在 Tiny 模型异常时兜底。
         · NLLB 需要 8GB 及以上内存，6GB 机型会提示内存不足、不会闪退；6GB 机型离线翻译建议用 Qwen2.5 1.5B/3B 或 ML Kit。
-        · 离线模式会读取本机缓存的术语库：识别纠错、识别热词、翻译固定术语都会生效；可在离线模型页点“同步术语库”更新缓存。
+        · 离线术语库：本机离线术语（设置 → 本机离线术语 / 离线模型页）可离线直接增删“翻译固定译法、识别纠错、热词”，手动/自动离线都会生效；云端术语仍可在离线模型页点“同步云端术语库到本机”缓存。
+        · 离线自动模式：设置 → 自动模式 可调“句尾静音多久算说完”（0.3/0.5/0.9/1.5/2.0 秒，默认 0.9 秒）、开关自动朗读、预热离线模型；离线模型页可开关实时降噪（RNNoise，需要 48k 内置麦）和释放模型内存。
         · 离线系统音色在 设置 → 朗读 → “离线模式系统音色”里换成手机里装好的中文/英语/马来语语音。
         · 马来语系统自带标准版 Amira 比较机械；到 iPhone 设置 → 辅助功能 → 朗读内容 → 声音 → 马来语 → Amira 下载“增强”版（约 91MB），App 里会自动多出 Amira（增强）可选。
         · 离线时主页面状态旁会显示“离线”；识别会自动判断中文/英语/马来语，不再固定；外放增强不参与离线朗读。
@@ -1097,6 +1098,9 @@ final class SettingsHomeController: UIViewController {
             Engine.shared.note("翻译引擎：\(Settings.shared.model.offlineMode ? "本机离线" : "远端在线")")
             if !Settings.shared.model.offlineMode {
                 OfflineTranslationService.shared.unloadAll()
+            } else {
+                OfflineASR.shared.prewarm()
+                OfflineTranslationService.shared.prewarm()
             }
             Engine.shared.applySession()
             AutoEngine.shared.modeDidChange()
@@ -1117,6 +1121,9 @@ final class SettingsHomeController: UIViewController {
         })
         stack.addArrangedSubview(makeNavRow("术语库", "术语纠错 + 翻译术语，手机直接加") { [weak self] in
             self?.navigationController?.pushViewController(TermsController(), animated: true)
+        })
+        stack.addArrangedSubview(makeNavRow("本机离线术语", "离线手动/自动可用；直接增删固定译法与识别纠错") { [weak self] in
+            self?.navigationController?.pushViewController(LocalTermsController(), animated: true)
         })
 
         stack.addArrangedSubview(header("声音"))
@@ -1170,8 +1177,13 @@ final class OfflineSettingsController: UIViewController {
     private let modelStack = UIStackView()
     private let modelHint = makeLabel("", size: 12, color: .ykMuted)
     private let termsLabel = makeLabel("", size: 13, color: .ykFg)
-    private let syncTermsButton = makeButton("同步术语库（需联网）", size: 15, weight: .medium,
+    private let localTermsButton = makeButton("管理本机离线术语（纠错 / 固定译法 / 热词）", size: 15, weight: .medium,
+                                              radius: 12, height: 42)
+    private let syncTermsButton = makeButton("同步云端术语库到本机（需联网）", size: 15, weight: .medium,
                                              radius: 12, height: 42)
+    private let denoiseSwitch = UISwitch()
+    private let releaseButton = makeButton("释放已加载的模型内存", size: 15, weight: .medium,
+                                           radius: 12, height: 42)
     private let prepareButton = makeButton("准备 Whisper + ML Kit 基础模型（需联网）", size: 17, weight: .semibold,
                                            color: .ykBg, background: .ykAccent, radius: 14, height: 50)
 
@@ -1180,7 +1192,7 @@ final class OfflineSettingsController: UIViewController {
         title = "离线模型"
         view.backgroundColor = .ykBg
         let stack = makeForm(in: view)
-        stack.addArrangedSubview(makeLabel("离线模式需要 Whisper 识别模型。翻译模型可手动选择：ML Kit（首次联网下载中文/马来语模型）或本机放好的 NLLB / Qwen2.5 模型。", size: 14, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("本机离线识别已内置 Tiny Malaysian（马来/英语/中文/泰米尔/混说）和中文 zh-14M；“我说”中文走 zh-14M，“对方说”走 Tiny Malaysian。翻译模型可手动选择：ML Kit（首次联网下载）或本机 Qwen2.5 模型；Whisper 只在内置模型异常时兜底。", size: 14, color: .ykMuted))
 
         stack.addArrangedSubview(makeLabel("离线翻译模型（可手动选择测试）", size: 15, color: .ykFg, weight: .semibold))
         modelStack.axis = .vertical
@@ -1197,13 +1209,31 @@ final class OfflineSettingsController: UIViewController {
         prepareButton.addTarget(self, action: #selector(prepareTapped), for: .touchUpInside)
         stack.addArrangedSubview(prepareButton)
         stack.addArrangedSubview(statusLabel)
-        stack.addArrangedSubview(makeLabel("提示：电脑上可以先下好 whisper-small 模型文件；放进手机 App 的 Application Support/OfflineModels/whisper-small 后会被优先使用。没有本地文件时会自动从 HuggingFace 下载一次。NLLB / Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("提示：本机翻译模型放到 Application Support/OfflineModels/translation/ 对应子目录；NLLB 需要 8GB 以上内存，6GB 机型已停用。", size: 13, color: .ykMuted))
 
-        stack.addArrangedSubview(makeLabel("本机术语库（离线识别纠错/热词/翻译术语）", size: 15, color: .ykFg, weight: .semibold))
+        stack.addArrangedSubview(makeLabel("本机术语库（离线识别纠错 / 固定译法 / 热词）", size: 15, color: .ykFg, weight: .semibold))
         termsLabel.numberOfLines = 0
         stack.addArrangedSubview(termsLabel)
+        localTermsButton.addTarget(self, action: #selector(localTermsTapped), for: .touchUpInside)
+        stack.addArrangedSubview(localTermsButton)
         syncTermsButton.addTarget(self, action: #selector(syncTermsTapped), for: .touchUpInside)
         stack.addArrangedSubview(syncTermsButton)
+
+        stack.addArrangedSubview(makeLabel("离线设置", size: 15, color: .ykFg, weight: .semibold))
+        stack.addArrangedSubview(makeNavRow("自动模式设置", "断句静音时长、自动朗读、预热离线模型") { [weak self] in
+            self?.navigationController?.pushViewController(AutoSettingsController(), animated: true)
+        })
+        denoiseSwitch.addAction(UIAction { [weak self] _ in
+            Settings.shared.model.denoiseMode = self?.denoiseSwitch.isOn == true ? "rnnoise" : "off"
+            Settings.shared.save()
+            Capture.shared.applyDenoiseSetting()
+            Engine.shared.note(self?.denoiseSwitch.isOn == true ? "实时降噪：RNNoise 开" : "实时降噪：关")
+            self?.refresh()
+        }, for: .valueChanged)
+        stack.addArrangedSubview(makeRow("实时降噪（RNNoise，离线也可用）", denoiseSwitch))
+        stack.addArrangedSubview(makeLabel("RNNoise 对内置麦克风（48k 输入）生效；蓝牙 HFP 16k 麦不可用。当前状态看主页底部或设置→声音设备。", size: 13, color: .ykMuted))
+        releaseButton.addTarget(self, action: #selector(releaseModelsTapped), for: .touchUpInside)
+        stack.addArrangedSubview(releaseButton)
         refresh()
     }
 
@@ -1215,7 +1245,9 @@ final class OfflineSettingsController: UIViewController {
     private func refresh() {
         let status = OfflineModelManager.statusText()
         let selected = OfflineTranslationService.shared.selectedModel
-        whisperLabel.text = "Whisper 识别（small）：" + status.whisper
+        let tinyOK = OfflinePaths.tinyMalaysianFolder() != nil
+        let zhOK = OfflinePaths.sherpaZhFolder() != nil
+        whisperLabel.text = "离线识别：Tiny Malaysian \(tinyOK ? "内置就绪" : "缺失") · 中文 zh-14M \(zhOK ? "内置就绪" : "缺失") · Whisper 兜底：\(status.whisper)"
         if selected == .mlkit {
             translateLabel.text = "ML Kit 翻译模型：" + status.translate
         } else {
@@ -1233,13 +1265,16 @@ final class OfflineSettingsController: UIViewController {
             hint += "\n\(warning)"
         }
         modelHint.text = hint
-        // Whisper 和 ML Kit 基础模型都已就绪时，不再常驻“准备模型”按钮，只保留上方状态
-        let basicsReady = OfflinePaths.whisperModelPresent && OfflinePaths.translationModelInstalled(.mlkit)
+        // 内置识别模型 + ML Kit 基础模型都已就绪时，不再常驻“准备模型”按钮
+        let basicsReady = (tinyOK && zhOK || OfflinePaths.whisperModelPresent) && OfflinePaths.translationModelInstalled(.mlkit)
         prepareButton.isHidden = basicsReady
+        denoiseSwitch.isOn = Settings.shared.model.denoiseMode == "rnnoise"
         let term = OfflineTerms.shared.summary()
-        termsLabel.text = term.synced
-            ? "术语缓存：纠错 \(term.terms) 条 / 翻译术语 \(term.context) 条 / 热词 \(term.hotwords) 条"
-            : "术语缓存：还没有同步过（联网后点下面同步一次）"
+        let local = LocalTermsStore.shared.summary()
+        let cachePart = term.synced
+            ? "云端缓存：纠错 \(term.terms - local.terms) / 翻译术语 \(term.context - local.context) / 热词 \(term.hotwords - local.hotwords)"
+            : "云端缓存：还没有同步过（联网后点下面同步一次）"
+        termsLabel.text = "总计：纠错 \(term.terms) 条 / 翻译术语 \(term.context) 条 / 热词 \(term.hotwords) 条\n本机术语：纠错 \(local.terms) / 固定译法 \(local.context) / 热词 \(local.hotwords)（离线可直接新增）\n\(cachePart)"
     }
 
     private func buildModelRows() {
@@ -1295,6 +1330,23 @@ final class OfflineSettingsController: UIViewController {
                     self.statusLabel.text = "术语库已缓存到本机，离线时也会生效"
                 }
                 self.refresh()
+            }
+        }
+    }
+
+    @objc private func localTermsTapped() {
+        navigationController?.pushViewController(LocalTermsController(), animated: true)
+    }
+
+    @objc private func releaseModelsTapped() {
+        releaseButton.isEnabled = false
+        statusLabel.text = "正在释放已加载模型…"
+        OfflineASR.shared.releaseModels {
+            OfflineTranslationService.shared.unloadAll()
+            DispatchQueue.main.async { [weak self] in
+                self?.releaseButton.isEnabled = true
+                self?.statusLabel.text = "已释放模型内存；下次开始使用时会自动重新加载"
+                self?.refresh()
             }
         }
     }
@@ -1374,6 +1426,180 @@ func presentSaveTerm(_ turn: Engine.Turn, host: UIViewController, markingWrong: 
         }
     })
     host.present(alert, animated: true)
+}
+
+/// 本机离线术语库：不联网也能增删改；手动离线、自动离线共用
+final class LocalTermsController: UIViewController {
+    private let modeControl = UISegmentedControl(items: ["翻译术语", "识别纠错", "识别热词"])
+    private let listStack = UIStackView()
+    private let statusLabel = makeLabel("", size: 13, color: .ykMuted)
+    private var data = LocalTermsData()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "本机离线术语"
+        view.backgroundColor = .ykBg
+        modeControl.selectedSegmentIndex = 0
+        modeControl.addAction(UIAction { [weak self] _ in self?.rebuild() }, for: .valueChanged)
+        listStack.axis = .vertical
+        listStack.spacing = 8
+        statusLabel.numberOfLines = 0
+        let addButton = makeButton("添加一条本机术语", size: 17, weight: .medium, radius: 14, height: 48)
+        addButton.addTarget(self, action: #selector(addTapped), for: .touchUpInside)
+        let exportButton = makeButton("导出到剪贴板（JSON）", size: 15, weight: .medium, radius: 12, height: 42)
+        exportButton.addTarget(self, action: #selector(exportTapped), for: .touchUpInside)
+        let importButton = makeButton("从剪贴板导入 JSON", size: 15, weight: .medium, radius: 12, height: 42)
+        importButton.addTarget(self, action: #selector(importTapped), for: .touchUpInside)
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("本机术语保存在手机里，不联网也能直接增删；手动离线和自动离线都会生效。翻译术语会在翻译前保护并强制还原成固定译法（例如 被覆剂 → 英语 coating agent / 马来语固定写法）；识别纠错用于听错写法；热词先保存，用于 Whisper 兜底和中文提示。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(modeControl)
+        stack.addArrangedSubview(statusLabel)
+        stack.addArrangedSubview(addButton)
+        stack.addArrangedSubview(listStack)
+        let row = UIStackView(arrangedSubviews: [exportButton, importButton])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.distribution = .fillEqually
+        stack.addArrangedSubview(row)
+        reload()
+    }
+
+    private func reload() {
+        data = LocalTermsStore.shared.snapshot()
+        let s = LocalTermsStore.shared.summary()
+        statusLabel.text = "本机术语：翻译术语 \(s.context) 条 / 识别纠错 \(s.terms) 条 / 热词 \(s.hotwords) 条（离线生效）"
+        rebuild()
+    }
+
+    private func rebuild() {
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let mode = modeControl.selectedSegmentIndex
+        if mode == 0 {
+            if data.context.isEmpty {
+                listStack.addArrangedSubview(makeLabel("还没有本机翻译术语。点上面“添加一条本机术语”，例如 被覆剂 → 英语/马来语固定写法。", size: 14, color: .ykMuted))
+                return
+            }
+            let langNames = [("zh", "中文"), ("en", "英语"), ("ms", "马来语")]
+            for (index, item) in data.context.enumerated() {
+                let parts = langNames.compactMap { (code, label) -> String? in
+                    guard let value = item.targets[code], !value.isEmpty else { return nil }
+                    return "\(label)：\(value)"
+                }
+                let title = item.source + " → " + parts.joined(separator: " ｜ ")
+                listStack.addArrangedSubview(knowledgeRow(title) { [weak self] in
+                    LocalTermsStore.shared.removeTranslation(index)
+                    self?.reload()
+                })
+            }
+        } else if mode == 1 {
+            if data.terms.isEmpty {
+                listStack.addArrangedSubview(makeLabel("还没有本机识别纠错。", size: 14, color: .ykMuted))
+                return
+            }
+            for (index, item) in data.terms.enumerated() {
+                listStack.addArrangedSubview(knowledgeRow("\(item.wrong) → \(item.right)") { [weak self] in
+                    LocalTermsStore.shared.removeCorrection(index)
+                    self?.reload()
+                })
+            }
+        } else {
+            if data.hotwords.isEmpty {
+                listStack.addArrangedSubview(makeLabel("还没有本机热词。", size: 14, color: .ykMuted))
+                return
+            }
+            for (index, word) in data.hotwords.enumerated() {
+                listStack.addArrangedSubview(knowledgeRow(word) { [weak self] in
+                    LocalTermsStore.shared.removeHotword(index)
+                    self?.reload()
+                })
+            }
+        }
+    }
+
+    private func knowledgeRow(_ title: String, onDelete: @escaping () -> Void) -> UIView {
+        let delete = makeSmallPill("删")
+        delete.setContentHuggingPriority(.required, for: .horizontal)
+        delete.addAction(UIAction { _ in onDelete() }, for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [makeLabel(title, size: 15, color: .ykFg), delete])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        return row
+    }
+
+    @objc private func addTapped() {
+        let mode = modeControl.selectedSegmentIndex
+        let alert = UIAlertController(title: mode == 0 ? "添加本机翻译术语" : (mode == 1 ? "添加本机识别纠错" : "添加本机热词"),
+                                      message: mode == 0 ? "源词填 被覆剂；英语/马来语固定译法至少填一个（也可以填中文）"
+                                              : (mode == 1 ? "识别常听错的写法 → 正确写法" : "热词用空格、逗号或换行分隔"),
+                                      preferredStyle: .alert)
+        if mode == 0 {
+            alert.addTextField { $0.placeholder = "原文（例：被覆剂）" }
+            alert.addTextField { $0.placeholder = "英语译文（例：coating agent）" }
+            alert.addTextField { $0.placeholder = "马来语译文（可留空）" }
+            alert.addTextField { $0.placeholder = "中文译文（可留空）" }
+        } else if mode == 1 {
+            alert.addTextField { $0.placeholder = "听错写法" }
+            alert.addTextField { $0.placeholder = "正确写法" }
+        } else {
+            alert.addTextField { $0.placeholder = "热词，例：被覆剂 压铸机 披锋" }
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self] _ in
+            guard let self = self, let fields = alert.textFields else { return }
+            if mode == 0, fields.count >= 4 {
+                let source = fields[0].text ?? ""
+                let en = fields[1].text ?? ""
+                let ms = fields[2].text ?? ""
+                let zh = fields[3].text ?? ""
+                if LocalTermsStore.shared.addTranslation(source: source, en: en, ms: ms, zh: zh) {
+                    self.reload()
+                    self.modeControl.selectedSegmentIndex = 0
+                    self.rebuild()
+                } else {
+                    self.statusLabel.text = "原文和至少一种译文都要填"
+                }
+            } else if mode == 1, fields.count >= 2 {
+                let wrong = fields[0].text ?? ""
+                let right = fields[1].text ?? ""
+                if LocalTermsStore.shared.addCorrection(wrong: wrong, right: right) {
+                    self.reload()
+                } else {
+                    self.statusLabel.text = "听错写法和正确写法都要填"
+                }
+            } else if mode == 2, fields.count >= 1 {
+                let raw = fields[0].text ?? ""
+                let words = raw.components(separatedBy: CharacterSet.whitespacesAndNewlines
+                    .union(CharacterSet(charactersIn: ",，、")))
+                if LocalTermsStore.shared.addHotwords(words) > 0 {
+                    self.reload()
+                } else {
+                    self.statusLabel.text = "没有新的热词"
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func exportTapped() {
+        UIPasteboard.general.string = LocalTermsStore.shared.exportJSON()
+        statusLabel.text = "本机术语 JSON 已复制到剪贴板"
+    }
+
+    @objc private func importTapped() {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
+            statusLabel.text = "剪贴板里没有内容"
+            return
+        }
+        switch LocalTermsStore.shared.importJSON(text) {
+        case .success:
+            reload()
+            let s = LocalTermsStore.shared.summary()
+            statusLabel.text = "导入完成：翻译术语 \(s.context) / 识别纠错 \(s.terms) / 热词 \(s.hotwords)"
+        case .failure(let error):
+            statusLabel.text = "导入失败：\(error.localizedDescription)"
+        }
+    }
 }
 
 /// 术语库页：术语纠错（听错→正确）+ 翻译术语（原文→固定译法）

@@ -97,20 +97,26 @@ final class OfflineTerms {
     func summary() -> (terms: Int, context: Int, hotwords: Int, synced: Bool) {
         reloadIfNeeded()
         lock.lock()
-        defer { lock.unlock() }
-        return (terms.count, context.count, hotwords.count, lastModification != nil)
+        let cachedTerms = terms.count
+        let cachedContext = context.count
+        let cachedHotwords = hotwords.count
+        let synced = lastModification != nil
+        lock.unlock()
+        let local = LocalTermsStore.shared.summary()
+        return (cachedTerms + local.terms, cachedContext + local.context, cachedHotwords + local.hotwords, synced)
     }
 
-    /// 识别结果后处理：先统一简体，再套用 wrong → right 纠错
+    /// 识别结果后处理：先统一简体，再套用 wrong → right 纠错（本机术语 + 云端缓存）
     func applyRecognition(_ text: String, language: String) -> String {
         reloadIfNeeded()
         let simplified = Self.toSimplified(text, language: language)
         lock.lock()
         let list = terms
         lock.unlock()
-        guard !list.isEmpty else { return simplified }
+        let all = list + LocalTermsStore.shared.corrections()
+        guard !all.isEmpty else { return simplified }
         var out = simplified
-        for item in list.sorted(by: { $0.wrong.count > $1.wrong.count }) {
+        for item in all.sorted(by: { $0.wrong.count > $1.wrong.count }) {
             out = out.replacingOccurrences(of: item.wrong, with: item.right, options: [.caseInsensitive])
         }
         return out
@@ -119,8 +125,9 @@ final class OfflineTerms {
     func whisperPrompt(languageHint: String?) -> String? {
         reloadIfNeeded()
         lock.lock()
-        let words = Array(hotwords.prefix(48))
+        let cachedWords = hotwords
         lock.unlock()
+        let words = Array((LocalTermsStore.shared.hotwordList() + cachedWords).prefix(48))
         if languageHint == "zh" {
             let defaults = ["本地离线", "离线翻译", "翻译系统"]
             var all: [String] = []
@@ -138,8 +145,10 @@ final class OfflineTerms {
     func maskTerms(text: String, target: String) -> (masked: String, replacements: [String: String]) {
         reloadIfNeeded()
         lock.lock()
-        let entries = context
+        let cached = context
         lock.unlock()
+        // 本机术语放在前面；同长度时优先本机固定译法
+        let entries = LocalTermsStore.shared.contextEntries() + cached
         let original = text as NSString
         guard original.length > 0 else { return (text, [:]) }
         let matched = entries
@@ -208,5 +217,202 @@ final class OfflineTerms {
             return converted
         }
         return text
+    }
+}
+
+// MARK: - 本机离线术语库（不联网也能增删改，手动/自动离线共用）
+
+enum LocalTermsError: LocalizedError {
+    case invalidJSON
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidJSON: return "术语 JSON 格式不对"
+        }
+    }
+}
+
+struct LocalTermsData: Codable {
+    struct Correction: Codable {
+        var wrong: String
+        var right: String
+    }
+
+    struct Translation: Codable {
+        var source: String
+        var targets: [String: String]
+    }
+
+    var terms: [Correction] = []
+    var context: [Translation] = []
+    var hotwords: [String] = []
+}
+
+final class LocalTermsStore {
+    static let shared = LocalTermsStore()
+
+    static var fileURL: URL {
+        OfflinePaths.root.appendingPathComponent("local-terms.json")
+    }
+
+    private let lock = NSLock()
+    private var data = LocalTermsData()
+
+    private init() {
+        loadFromDisk()
+    }
+
+    private func loadFromDisk() {
+        guard let raw = try? Data(contentsOf: Self.fileURL),
+              let decoded = try? JSONDecoder().decode(LocalTermsData.self, from: raw) else {
+            data = LocalTermsData()
+            return
+        }
+        data = decoded
+    }
+
+    private func saveLocked() {
+        guard let raw = try? JSONEncoder().encode(data) else { return }
+        try? raw.write(to: Self.fileURL, options: [.atomic])
+    }
+
+    func snapshot() -> LocalTermsData {
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+
+    func corrections() -> [(wrong: String, right: String)] {
+        snapshot().terms.compactMap { item in
+            let wrong = item.wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+            let right = item.right.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wrong.isEmpty, !right.isEmpty else { return nil }
+            return (wrong, right)
+        }
+    }
+
+    func contextEntries() -> [(source: String, target: String, lang: String)] {
+        var out: [(String, String, String)] = []
+        for item in snapshot().context {
+            let source = item.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !source.isEmpty else { continue }
+            for (lang, target) in item.targets {
+                let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard ["zh", "en", "ms"].contains(lang), !trimmed.isEmpty else { continue }
+                out.append((source, trimmed, lang))
+            }
+        }
+        return out
+    }
+
+    func hotwordList() -> [String] {
+        snapshot().hotwords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    func summary() -> (terms: Int, context: Int, hotwords: Int) {
+        let s = snapshot()
+        let ctx = s.context.reduce(0) { partial, item in
+            partial + item.targets.values.filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }.count
+        }
+        return (s.terms.count, ctx, s.hotwords.count)
+    }
+
+    @discardableResult
+    func addCorrection(wrong: String, right: String) -> Bool {
+        let w = wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+        let r = right.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !w.isEmpty, !r.isEmpty else { return false }
+        lock.lock()
+        if let idx = data.terms.firstIndex(where: { $0.wrong.caseInsensitiveCompare(w) == .orderedSame }) {
+            data.terms[idx].right = r
+        } else {
+            data.terms.append(LocalTermsData.Correction(wrong: w, right: r))
+        }
+        saveLocked()
+        lock.unlock()
+        return true
+    }
+
+    @discardableResult
+    func addTranslation(source: String, en: String = "", ms: String = "", zh: String = "") -> Bool {
+        let src = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !src.isEmpty else { return false }
+        let candidates: [(String, String)] = [
+            ("zh", zh.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("en", en.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("ms", ms.trimmingCharacters(in: .whitespacesAndNewlines)),
+        ]
+        let fresh = candidates.filter { !$0.1.isEmpty }
+        guard !fresh.isEmpty else { return false }
+        lock.lock()
+        if let idx = data.context.firstIndex(where: { $0.source.caseInsensitiveCompare(src) == .orderedSame }) {
+            for (lang, target) in fresh { data.context[idx].targets[lang] = target }
+        } else {
+            var targets: [String: String] = [:]
+            for (lang, target) in fresh { targets[lang] = target }
+            data.context.append(LocalTermsData.Translation(source: src, targets: targets))
+        }
+        saveLocked()
+        lock.unlock()
+        return true
+    }
+
+    @discardableResult
+    func addHotwords(_ words: [String]) -> Int {
+        let cleaned = words.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.count <= 60 }
+        guard !cleaned.isEmpty else { return 0 }
+        lock.lock()
+        var added = 0
+        for word in cleaned {
+            if !data.hotwords.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) {
+                data.hotwords.append(word)
+                added += 1
+            }
+        }
+        if added > 0 { saveLocked() }
+        lock.unlock()
+        return added
+    }
+
+    func removeCorrection(_ index: Int) {
+        lock.lock()
+        if data.terms.indices.contains(index) { data.terms.remove(at: index); saveLocked() }
+        lock.unlock()
+    }
+
+    func removeTranslation(_ index: Int) {
+        lock.lock()
+        if data.context.indices.contains(index) { data.context.remove(at: index); saveLocked() }
+        lock.unlock()
+    }
+
+    func removeHotword(_ index: Int) {
+        lock.lock()
+        if data.hotwords.indices.contains(index) { data.hotwords.remove(at: index); saveLocked() }
+        lock.unlock()
+    }
+
+    func exportJSON() -> String {
+        let s = snapshot()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let raw = try? encoder.encode(s) else { return "{}" }
+        return String(data: raw, encoding: .utf8) ?? "{}"
+    }
+
+    @discardableResult
+    func importJSON(_ text: String) -> Result<LocalTermsData, Error> {
+        guard let raw = text.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(LocalTermsData.self, from: raw) else {
+            return .failure(LocalTermsError.invalidJSON)
+        }
+        lock.lock()
+        data = decoded
+        saveLocked()
+        lock.unlock()
+        return .success(decoded)
     }
 }

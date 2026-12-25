@@ -459,7 +459,9 @@ final class Capture {
         let latency = max(0, min(0.3, AVAudioSession.sharedInstance().outputLatency))
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
         cueStart = now + latency
-        cueEnd = cueStart + max(0, seconds) + 0.01
+        // 多留 0.15 秒衰减尾巴：提示音经扬声器外放再被麦克风录到会有声学/缓冲延迟，
+        // 之前只留 0.01 秒，离线自动模式开头会把提示音识别成 [BEEP]/[发出哔声]
+        cueEnd = cueStart + max(0, seconds) + 0.15
     }
 
     private func refreshDenoiserLocked() {

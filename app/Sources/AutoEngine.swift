@@ -193,13 +193,24 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             }
             offlineVAD.reset()
             log("自动模式开始（离线），中文→\(Engine.langName(targetLang))；麦克风：" + Capture.inputDescription())
-            OfflineASR.shared.prepare { [weak self] error in
+            log("离线模型预热中…")
+            OfflineASR.shared.prewarm { [weak self] error in
                 DispatchQueue.main.async {
                     guard let self = self, self.listening else { return }
                     if let error = error {
-                        self.log("离线识别模型准备失败：\(error.localizedDescription)")
+                        self.log("离线识别模型预热失败：\(error.localizedDescription)")
                     } else {
-                        self.log("离线识别模型就绪")
+                        self.log("离线识别模型已就绪")
+                    }
+                }
+            }
+            OfflineTranslationService.shared.prewarm { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.listening else { return }
+                    if let warning = OfflineTranslationService.shared.selectedModel.memoryWarning {
+                        self.log("离线翻译模型未预热：\(warning)")
+                    } else {
+                        self.log("离线翻译模型已预热")
                     }
                 }
             }
@@ -580,6 +591,12 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     private func speakOffline(_ turn: Turn, restore back: State) {
         guard pageActive else { return }
         guard !turn.translation.isEmpty else {
+            offlineVAD.reset()
+            restore(back)
+            return
+        }
+        guard Settings.shared.model.offlineAutoSpeak else {
+            // 设置里关了离线自动朗读：只上屏，不播报
             offlineVAD.reset()
             restore(back)
             return

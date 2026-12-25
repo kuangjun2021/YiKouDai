@@ -85,6 +85,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         guard !started else { return }
         started = true
         applySession()
+        if Settings.shared.model.offlineMode {
+            // 手动离线也提前预热识别和翻译模型，避免第一句冷启动
+            OfflineASR.shared.prewarm()
+            OfflineTranslationService.shared.prewarm()
+        }
         Capture.requestMicPermission { [weak self] granted in
             guard let self = self else { return }
             if granted {

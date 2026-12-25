@@ -61,6 +61,10 @@ final class Settings {
         var offlineVoiceZh = ""
         var offlineVoiceEn = ""
         var offlineVoiceMs = ""
+        // 离线自动模式句尾静音判定时长（秒）：0.3 / 0.5 / 0.9 / 1.5 / 2.0
+        var offlineAutoEndSilence: Double = 0.9
+        // 离线自动模式是否自动朗读译文（关=只上屏）
+        var offlineAutoSpeak = true
 
         init() {}
 
@@ -100,6 +104,8 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceZh) { offlineVoiceZh = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceEn) { offlineVoiceEn = v }
             if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceMs) { offlineVoiceMs = v }
+            if let v = try c.decodeIfPresent(Double.self, forKey: .offlineAutoEndSilence) { offlineAutoEndSilence = v }
+            if let v = try c.decodeIfPresent(Bool.self, forKey: .offlineAutoSpeak) { offlineAutoSpeak = v }
         }
     }
 

@@ -423,6 +423,11 @@ final class AutoController: UIViewController {
 
 final class AutoSettingsController: UIViewController {
     private let routeStack = UIStackView()
+    private let endSilenceButton = makeButton("0.9 秒", size: 15, weight: .medium, radius: 11, height: 36)
+    private let autoSpeakSwitch = UISwitch()
+    private let prewarmButton = makeButton("预热离线模型（Tiny + 中文 + 翻译）", size: 16, weight: .medium,
+                                            radius: 12, height: 44)
+    private let statusLabel = makeLabel("", size: 13, color: .ykMuted)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -437,6 +442,24 @@ final class AutoSettingsController: UIViewController {
         stack.addArrangedSubview(makeLabel("听到英文 → 播报中文（固定）", size: 15, color: .ykFg))
         stack.addArrangedSubview(makeLabel("听到马来文 → 播报中文（固定）", size: 15, color: .ykFg))
         stack.addArrangedSubview(makeLabel("中文只播一种，不会同时播英+马。自动模式与手动模式互不影响；手动模式的“我说中文，播报成”仍在 朗读 页。", size: 13, color: .ykMuted))
+
+        stack.addArrangedSubview(makeLabel("离线自动模式", size: 15, color: .ykFg, weight: .semibold))
+        endSilenceButton.contentHorizontalAlignment = .trailing
+        endSilenceButton.addTarget(self, action: #selector(endSilenceTapped), for: .touchUpInside)
+        stack.addArrangedSubview(makeRow("句尾静音多久算说完", endSilenceButton))
+        stack.addArrangedSubview(makeLabel("离线自动模式说话停顿超过这个时间才断句。太长反应慢，太短容易把一句话切碎；默认 0.9 秒，建议有停顿时用 1.5 或 2.0 秒。", size: 13, color: .ykMuted))
+
+        autoSpeakSwitch.addAction(UIAction { [weak self] _ in
+            Settings.shared.model.offlineAutoSpeak = self?.autoSpeakSwitch.isOn ?? true
+            Settings.shared.save()
+        }, for: .valueChanged)
+        stack.addArrangedSubview(makeRow("自动朗读译文（关=只上屏）", autoSpeakSwitch))
+
+        prewarmButton.addTarget(self, action: #selector(prewarmTapped), for: .touchUpInside)
+        stack.addArrangedSubview(prewarmButton)
+        statusLabel.numberOfLines = 0
+        stack.addArrangedSubview(statusLabel)
+
         refresh()
     }
 
@@ -458,6 +481,59 @@ final class AutoSettingsController: UIViewController {
                 self?.refresh()
             }, for: .touchUpInside)
             routeStack.addArrangedSubview(button)
+        }
+        let seconds = Settings.shared.model.offlineAutoEndSilence
+        endSilenceButton.setTitle(String(format: "%.1f 秒", seconds), for: .normal)
+        autoSpeakSwitch.isOn = Settings.shared.model.offlineAutoSpeak
+    }
+
+    @objc private func endSilenceTapped() {
+        let sheet = UIAlertController(title: "离线自动断句等待", message: "说话停顿超过这个时间才认为一句结束", preferredStyle: .actionSheet)
+        let options: [(String, Double)] = [
+            ("0.3 秒（很灵敏，容易切句）", 0.3),
+            ("0.5 秒（较短）", 0.5),
+            ("0.9 秒（默认）", 0.9),
+            ("1.5 秒（适合有停顿）", 1.5),
+            ("2.0 秒（很耐心）", 2.0),
+        ]
+        for (title, value) in options {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                Settings.shared.model.offlineAutoEndSilence = value
+                Settings.shared.save()
+                Engine.shared.note(String(format: "离线自动断句等待：%.1f 秒", value))
+                self?.refresh()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = endSilenceButton
+            pop.sourceRect = endSilenceButton.bounds
+        }
+        present(sheet, animated: true)
+    }
+
+    @objc private func prewarmTapped() {
+        prewarmButton.isEnabled = false
+        statusLabel.text = "正在预热离线模型…"
+        let group = DispatchGroup()
+        var asrError: Error?
+        group.enter()
+        OfflineASR.shared.prewarm { error in
+            asrError = error
+            group.leave()
+        }
+        group.enter()
+        OfflineTranslationService.shared.prewarm {
+            group.leave()
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self = self else { return }
+            self.prewarmButton.isEnabled = true
+            if let error = asrError {
+                self.statusLabel.text = "预热失败：\(error.localizedDescription)"
+            } else {
+                self.statusLabel.text = "离线模型预热完成，可以开始使用。"
+            }
         }
     }
 }
