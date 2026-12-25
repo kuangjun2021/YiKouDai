@@ -27,8 +27,8 @@ settings:
       - $(SRCROOT)/Sources/RNNoise/src
       - $(SRCROOT)/Vendor/ort-spm/objectivec/include
       - $(SRCROOT)/Vendor/SherpaOnnxC.xcframework/ios-arm64/SherpaOnnxC.framework/Headers
-    MARKETING_VERSION: "0.5.63"
-    CURRENT_PROJECT_VERSION: "90"
+    MARKETING_VERSION: "0.5.64"
+    CURRENT_PROJECT_VERSION: "91"
 
 packages:
   argmax-oss-swift:

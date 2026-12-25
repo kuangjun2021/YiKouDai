@@ -116,6 +116,14 @@ int32_t ykd_sherpa_transcribe(void *handle,
                 SherpaOnnxDecodeOnlineStream(recognizer, stream);
             }
         }
+        // zh-14M 是流式模型，尾部需要静音把 look-ahead 缓存的最后 1~2 个字冲出来（实测无尾静音会丢尾字）
+        static const float zeroTail[3200] = {0};
+        for (int tail = 0; tail < 3; tail++) {
+            SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, zeroTail, chunk);
+            while (SherpaOnnxIsOnlineStreamReady(recognizer, stream)) {
+                SherpaOnnxDecodeOnlineStream(recognizer, stream);
+            }
+        }
         SherpaOnnxOnlineStreamInputFinished(stream);
         while (SherpaOnnxIsOnlineStreamReady(recognizer, stream)) {
             SherpaOnnxDecodeOnlineStream(recognizer, stream);

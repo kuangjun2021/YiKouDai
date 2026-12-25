@@ -283,8 +283,12 @@ final class OfflineVAD {
     }
 
     private func trimTrailingSilence(_ input: [Float]) -> [Float] {
+        // 不要把所有尾静音都裁掉：流式中文模型需要一点尾部静音把最后几个字冲出来，
+        // 至少保留 0.5 秒尾静音（此前全部裁掉导致自动模式每句末尾丢 1~2 个字）。
         let keepFloor = Int(0.3 * sampleRate)
-        let trim = min(endSilence, max(0, input.count - keepFloor))
+        let keepTail = Int(0.5 * sampleRate)
+        let maxTrim = max(0, endSilence - keepTail)
+        let trim = min(maxTrim, max(0, input.count - keepFloor))
         if trim <= 0 { return input }
         return Array(input.prefix(input.count - trim))
     }
