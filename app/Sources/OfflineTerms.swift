@@ -246,10 +246,12 @@ struct LocalTermsData: Codable {
     var terms: [Correction] = []
     var context: [Translation] = []
     var hotwords: [String] = []
+    var seedVersion: Int? = nil
 }
 
 final class LocalTermsStore {
     static let shared = LocalTermsStore()
+    static let currentSeedVersion = 1
 
     static var fileURL: URL {
         OfflinePaths.root.appendingPathComponent("local-terms.json")
@@ -263,12 +265,145 @@ final class LocalTermsStore {
     }
 
     private func loadFromDisk() {
-        guard let raw = try? Data(contentsOf: Self.fileURL),
-              let decoded = try? JSONDecoder().decode(LocalTermsData.self, from: raw) else {
+        if let raw = try? Data(contentsOf: Self.fileURL),
+           let decoded = try? JSONDecoder().decode(LocalTermsData.self, from: raw) {
+            data = decoded
+        } else {
             data = LocalTermsData()
-            return
         }
-        data = decoded
+        if (data.seedVersion ?? 0) < Self.currentSeedVersion {
+            Self.merge(defaults: Self.defaultSeed(), into: &data)
+            data.seedVersion = Self.currentSeedVersion
+            saveLocked()
+        }
+    }
+
+    /// 内置常用车间术语（均取自已验证的后端术语表/实测记录；用户可在本机术语页改删）
+    private static func defaultSeed() -> LocalTermsData {
+        var d = LocalTermsData()
+        let ctx: [(String, String, String)] = [
+            ("压铸机", "die casting machine", "mesin die casting"),
+            ("模具", "mold", "acuan"),
+            ("模具师傅", "", "juruteknik acuan"),
+            ("模具钢", "mold steel", "keluli acuan"),
+            ("调机", "adjust machine", "laraskan mesin"),
+            ("拉伤", "scuff mark", "calar"),
+            ("顶针", "ejector pin", "pin pendorong"),
+            ("顶针痕", "ejector pin mark", "kesan pin pendorong"),
+            ("开模", "open mold", "buka acuan"),
+            ("报废率", "scrap rate", "kadar reject"),
+            ("报废", "scrap", "buang"),
+            ("飞边", "flash", "flash"),
+            ("披锋", "flash", "flash"),
+            ("毛刺", "burr", "buri"),
+            ("去毛刺", "deburring", "nyahbur"),
+            ("毛边", "ragged edge", "tepi bergerigi"),
+            ("首件", "first article", "first article"),
+            ("缩水", "shrinkage", "penyusutan"),
+            ("打磨", "grinding", "menggilap"),
+            ("返工", "rework", "kerja semula"),
+            ("公差", "tolerance", "toleransi"),
+            ("位置度", "position", "kedudukan"),
+            ("冷却水路", "cooling channel", "saluran penyejukan"),
+            ("锁模力", "clamping force", "daya pengapit"),
+            ("注塑机", "injection molding machine", "mesin acuan suntikan"),
+            ("注塑", "injection molding", "acuan suntikan"),
+            ("冲压", "stamping", "pengecapan"),
+            ("电镀", "plating", "penyaduran"),
+            ("不良率", "defect rate", "kadar kecacatan"),
+            ("交期", "delivery date", "tarikh penghantaran"),
+            ("加班", "overtime", "kerja lebih masa"),
+            ("库存", "inventory", "inventori"),
+            ("来料检验", "incoming inspection", "pemeriksaan bahan masuk"),
+            ("出货检验", "outgoing inspection", "pemeriksaan sebelum penghantaran"),
+            ("出货", "shipment", "penghantaran"),
+            ("巡检", "patrol inspection", "pemeriksaan rondaan"),
+            ("全检", "100% inspection", "pemeriksaan 100%"),
+            ("抽检", "sampling inspection", "pemeriksaan sampel"),
+            ("硬度", "hardness", "kekerasan"),
+            ("裂纹", "crack", "retak"),
+            ("气孔", "porosity", "porositi"),
+            ("变形", "deformation", "ubah bentuk"),
+            ("碰伤", "dent", "kemek"),
+            ("油污", "oil stain", "kesan minyak"),
+            ("生锈", "rust", "karat"),
+            ("试模", "trial run", "ujian acuan"),
+            ("保养", "maintenance", "penyelenggaraan"),
+            ("8D报告", "8D report", "laporan 8D"),
+            ("隔离", "isolate", "asingkan"),
+            ("标识", "label", "label"),
+            // 压铸汤勺/舀勺用被覆剂（老爹指定加入；可在本机术语页按厂内叫法改）
+            ("被覆剂", "coating agent", "agen salutan"),
+        ]
+        for (source, en, ms) in ctx {
+            var targets: [String: String] = [:]
+            if !en.isEmpty { targets["en"] = en }
+            if !ms.isEmpty { targets["ms"] = ms }
+            if !targets.isEmpty {
+                d.context.append(LocalTermsData.Translation(source: source, targets: targets))
+            }
+        }
+        let reverse: [(String, String)] = [
+            ("first article", "首件"),
+            ("parting line flash", "分型线披锋"),
+            ("parting line", "分型线"),
+            ("flash", "披锋"),
+            ("burr", "毛刺"),
+            ("burrs", "毛刺"),
+            ("buri", "毛刺"),
+            ("scuff mark", "拉伤"),
+            ("calar", "拉伤"),
+            ("shrinkage", "缩水"),
+            ("penyusutan", "缩水"),
+            ("die casting machine", "压铸机"),
+            ("mesin die casting", "压铸机"),
+            ("mold", "模具"),
+            ("acuan", "模具"),
+            ("rework", "返工"),
+            ("kerja semula", "返工"),
+            ("tolerance", "公差"),
+            ("toleransi", "公差"),
+            ("position", "位置度"),
+            ("kedudukan", "位置度"),
+            ("cooling channel", "冷却水路"),
+            ("saluran penyejukan", "冷却水路"),
+            ("clamping force", "锁模力"),
+            ("daya pengapit", "锁模力"),
+        ]
+        for (source, zh) in reverse {
+            d.context.append(LocalTermsData.Translation(source: source, targets: ["zh": zh]))
+        }
+        let corrections: [(String, String)] = [
+            ("披峰", "披锋"), ("批锋", "披锋"), ("批封", "披锋"), ("批风", "披锋"),
+            ("披风", "披锋"), ("批峰", "披锋"),
+            ("压住", "压铸"), ("押注", "压铸"), ("押注机", "压铸机"),
+            ("未知度", "位置度"), ("样满", "样板"), ("马老玉", "马来语"), ("好来用", "好难用"),
+        ]
+        d.terms = corrections.map { LocalTermsData.Correction(wrong: $0.0, right: $0.1) }
+        d.hotwords = ["披锋", "压铸机", "模具师傅", "首件", "缩水", "拉伤", "顶针", "开模", "报废率", "8D报告", "被覆剂"]
+        return d
+    }
+
+    private static func merge(defaults seed: LocalTermsData, into data: inout LocalTermsData) {
+        for item in seed.terms {
+            if !data.terms.contains(where: { $0.wrong.caseInsensitiveCompare(item.wrong) == .orderedSame }) {
+                data.terms.append(item)
+            }
+        }
+        for item in seed.context {
+            if let idx = data.context.firstIndex(where: { $0.source.caseInsensitiveCompare(item.source) == .orderedSame }) {
+                for (lang, target) in item.targets where data.context[idx].targets[lang] == nil {
+                    data.context[idx].targets[lang] = target
+                }
+            } else {
+                data.context.append(item)
+            }
+        }
+        for word in seed.hotwords {
+            if !data.hotwords.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) {
+                data.hotwords.append(word)
+            }
+        }
     }
 
     private func saveLocked() {
