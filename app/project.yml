@@ -22,8 +22,8 @@ settings:
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
-    MARKETING_VERSION: "0.5.57"
-    CURRENT_PROJECT_VERSION: "84"
+    MARKETING_VERSION: "0.5.58"
+    CURRENT_PROJECT_VERSION: "85"
 
 packages:
   argmax-oss-swift:

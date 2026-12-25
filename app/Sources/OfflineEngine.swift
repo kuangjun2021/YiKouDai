@@ -145,7 +145,7 @@ final class OfflineVAD {
     private let frameSize = 320          // 20ms
     private let preRollLimit = 4800      // 0.3s 预卷，避免吃开头
     private let minSegment = 6400        // 0.4s
-    private let maxSegment = 16000 * 14  // 单段最长 14 秒
+    private let maxSegment = 16000 * 25  // 单段最长 25 秒（Whisper 单窗 30 秒）
     private let endSilence = 14400       // 0.9s 静音收尾
     private let startFloor: Float = 0.012
 
@@ -208,7 +208,8 @@ final class OfflineVAD {
                     silenceSamples = 0
                 }
                 if segment.count >= maxSegment {
-                    if segment.count >= minSegment { emitted = trimTrailingSilence(segment) }
+                    // 到上限是被迫截断，末尾很可能还在说话，不能当静音尾巴裁掉
+                    if segment.count >= minSegment { emitted = segment }
                     resetSegment()
                     break
                 }
@@ -461,7 +462,8 @@ final class OfflineTranslator {
                                results: [String: String], firstError: String?,
                                completion: @escaping (Result<[String: String], Error>) -> Void) {
         if index >= jobs.count {
-            if let firstError = firstError {
+            // 有目标成功就先返回成功的译文，不能因为另一个目标缺模型/失败把整轮都作废
+            if let firstError = firstError, results.isEmpty {
                 completion(.failure(OfflineError.missingModels(firstError)))
             } else {
                 completion(.success(results))
@@ -497,7 +499,8 @@ final class OfflineTranslator {
     /// 逐对确保模型下载好（中文/英文/马来语）；首次需要联网
     func prepare(completion: @escaping (Error?) -> Void) {
         DispatchQueue.main.async {
-            let pairs: [(String, String)] = [("zh", "en"), ("zh", "ms"), ("en", "zh"), ("ms", "zh")]
+            let pairs: [(String, String)] = [("zh", "en"), ("zh", "ms"), ("en", "zh"), ("ms", "zh"),
+                                             ("en", "ms"), ("ms", "en")]
             self.prepareNext(pairs: pairs, index: 0, firstError: nil, completion: completion)
         }
     }
@@ -543,6 +546,7 @@ final class OfflineTTS: NSObject, AVSpeechSynthesizerDelegate {
     private var finishHandler: (() -> Void)?
     private var currentUtterance: AVSpeechUtterance?
     private var timeoutWork: DispatchWorkItem?
+    private var loggedMissingVoices: Set<String> = []
 
     private override init() {
         super.init()
@@ -566,9 +570,17 @@ final class OfflineTTS: NSObject, AVSpeechSynthesizerDelegate {
             }
             let utterance = AVSpeechUtterance(string: trimmed)
             let languageCode = Self.voiceLanguage(for: lang)
-            utterance.voice = AVSpeechSynthesisVoice(language: languageCode)
-                ?? AVSpeechSynthesisVoice(language: "en-US")
-            let scaled = AVSpeechUtteranceDefaultSpeechRate * Float(max(50, min(150, rate))) / 100.0
+            if let voice = AVSpeechSynthesisVoice(language: languageCode) {
+                utterance.voice = voice
+            } else {
+                utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+                if !self.loggedMissingVoices.contains(languageCode) {
+                    self.loggedMissingVoices.insert(languageCode)
+                    Engine.shared.note("离线朗读：系统没有 \(languageCode) 语音，暂用 en-US")
+                }
+            }
+            let ratePercent = max(50, min(150, rate))
+            let scaled = AVSpeechUtteranceDefaultSpeechRate * Float(ratePercent) / 100.0
             utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
                                  max(AVSpeechUtteranceMinimumSpeechRate, scaled))
             utterance.volume = 1.0
@@ -585,8 +597,10 @@ final class OfflineTTS: NSObject, AVSpeechSynthesizerDelegate {
                 DispatchQueue.main.async { handler?() }
             }
             self.timeoutWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(3.0, Double(trimmed.count) * 0.3 + 2.0),
-                                          execute: work)
+            // 慢语速要说更久，超时也按语速放宽，避免长句被提前掐断
+            let rateFactor = Double(ratePercent) / 100.0
+            let limit = max(3.0, Double(trimmed.count) * 0.3 / rateFactor + 2.0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: work)
         }
     }
 

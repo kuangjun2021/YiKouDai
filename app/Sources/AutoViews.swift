@@ -310,7 +310,7 @@ final class AutoController: UIViewController {
 
     private func render() {
         let engine = AutoEngine.shared
-        let route = "中文→" + Engine.langName(engine.targetLang)
+        let route = "中文→" + Engine.langName(engine.targetLang) + (Settings.shared.model.offlineMode ? " · 离线" : "")
         stateLabel.text = engine.state.label
         routeLabel.text = route
         switch engine.state {

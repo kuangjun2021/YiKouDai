@@ -72,6 +72,11 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     /// 离线模式的本地 VAD 断句和朗读轮次
     private let offlineVAD = OfflineVAD()
     private var offlineSpeakToken = 0
+    /// 离线识别/翻译请求代数：暂停、停止、重开时作废旧回调，避免旧结果混进新会话
+    private var offlineGeneration = 0
+    /// 识别/翻译处理期间先进来的人声先缓存，回到监听后补喂给 VAD，避免整句丢失
+    private var offlineHeldSamples: [Float] = []
+    private let offlineHeldLimit = 16000 * 20
 
     private override init() { super.init() }
 
@@ -114,6 +119,16 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         }
         log("自动模式待开始（已保活媒体键）")
         openSession()
+    }
+
+    /// 设置里切换远端/离线引擎后调用：待命就按新模式重新准备，正在跑就停下，避免继续沿用旧引擎
+    func modeDidChange() {
+        guard pageActive else { return }
+        if listening || state != .ready {
+            stop(leavingPage: false)
+        } else {
+            prepare()
+        }
     }
 
     /// 从设置页等返回自动页时，若仍处于待开始/已暂停，确保退回 A2DP 媒体键待命态
@@ -317,9 +332,11 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     /// 清理回放/排队状态；keepSession=true 时保留预热连接（待命/暂停时用，重连逻辑也继续跑）
     private func cleanup(keepSession: Bool = false) {
         speechGuard?.cancel(); speechGuard = nil
+        offlineGeneration += 1
         offlineSpeakToken += 1
         OfflineTTS.shared.cancel()
         offlineVAD.reset()
+        offlineHeldSamples.removeAll()
         current = nil
         player?.stop(); player = nil
         isPlaying = false
@@ -439,21 +456,56 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     // MARK: - 离线连续识别（本地 VAD + Whisper）
 
     private func handleOfflineSamples(_ samples: [Float]) {
-        guard listening, pageActive, state == .listening, !isPlaying else { return }
-        if let segment = offlineVAD.append(samples) {
-            handleOfflineSegment(segment)
+        guard listening, pageActive else { return }
+        if state == .listening, !isPlaying {
+            if !offlineHeldSamples.isEmpty {
+                offlineHeldSamples.append(contentsOf: samples)
+                trimOfflineHeldSamples()
+                drainOfflineHeldSamples()
+            } else if let segment = offlineVAD.append(samples) {
+                handleOfflineSegment(segment)
+            }
+            return
+        }
+        // 识别/翻译处理期间先说进来的人声先存着，避免整句丢掉；朗读时可能混入喇叭回声，不存
+        if (state == .recognizing || state == .translating) && !isPlaying {
+            offlineHeldSamples.append(contentsOf: samples)
+            trimOfflineHeldSamples()
+        }
+    }
+
+    private func trimOfflineHeldSamples() {
+        if offlineHeldSamples.count > offlineHeldLimit {
+            offlineHeldSamples.removeFirst(offlineHeldSamples.count - offlineHeldLimit)
+        }
+    }
+
+    private func drainOfflineHeldSamples() {
+        guard state == .listening, !isPlaying, !offlineHeldSamples.isEmpty else { return }
+        while !offlineHeldSamples.isEmpty && state == .listening && !isPlaying {
+            let chunk = Array(offlineHeldSamples.prefix(3200))
+            offlineHeldSamples.removeFirst(chunk.count)
+            if let segment = offlineVAD.append(chunk) {
+                handleOfflineSegment(segment)
+                return
+            }
         }
     }
 
     private func handleOfflineSegment(_ samples: [Float]) {
         guard listening, pageActive, state == .listening else { return }
         offlineVAD.reset()
+        offlineGeneration += 1
+        let generation = offlineGeneration
         state = .recognizing
+        notice = ""
+        onNotice?()
         onStateChange?()
         log(String(format: "离线识别中（%.1f 秒）…", Double(samples.count) / 16000.0))
         OfflineASR.shared.transcribe(samples: samples, language: nil) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self, self.listening, self.pageActive else { return }
+                guard let self = self, self.listening, self.pageActive,
+                      self.offlineGeneration == generation, self.state == .recognizing else { return }
                 switch result {
                 case .failure(let error):
                     self.log("离线识别失败：\(error.localizedDescription)")
@@ -481,17 +533,18 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                     self.onTurnsChange?()
                     self.onStateChange?()
                     self.log("离线成句（\(Engine.langName(source))）：\(text)")
-                    self.translateOffline(turn)
+                    self.translateOffline(turn, generation: generation)
                 }
             }
         }
     }
 
-    private func translateOffline(_ turn: Turn) {
+    private func translateOffline(_ turn: Turn, generation: Int) {
         let started = Date()
         OfflineTranslator.shared.translate(text: turn.text, source: turn.source, targets: [turn.target]) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self, self.listening, self.current === turn else { return }
+                guard let self = self, self.listening, self.pageActive,
+                      self.offlineGeneration == generation, self.current === turn else { return }
                 switch result {
                 case .failure(let error):
                     self.notice = "翻译失败：\(error.localizedDescription)"
@@ -542,6 +595,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 guard let self = self, self.pageActive, self.offlineSpeakToken == token else { return }
                 self.isPlaying = false
                 self.onPlayingChange?(false)
+                Capture.shared.dropDenoiseBuffered()
                 self.offlineVAD.reset()
                 let back = self.replayRestore ?? .listening
                 self.replayRestore = nil
@@ -555,7 +609,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
     /// 合并接口 /v1/speak：第 1 行译文先上屏，声音随后到；老后端/无音频回退老两步
     private func translate(_ turn: Turn, attempt: Int = 1) {
         if Settings.shared.model.offlineMode {
-            translateOffline(turn)
+            translateOffline(turn, generation: offlineGeneration)
             return
         }
         let settings = Settings.shared.model
@@ -722,6 +776,9 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
         }
         state = back
         onStateChange?()
+        if back == .listening {
+            drainOfflineHeldSamples()
+        }
     }
 
     private func play(_ data: Data, restore back: State) {
@@ -765,6 +822,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
                 OfflineTTS.shared.cancel()
                 isPlaying = false
                 onPlayingChange?(false)
+                Capture.shared.dropDenoiseBuffered()
                 offlineVAD.reset()
                 let back = replayRestore ?? .listening
                 replayRestore = nil

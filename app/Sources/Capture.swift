@@ -488,6 +488,31 @@ final class Capture {
         }
     }
 
+    /// 离线手动收尾：先让已排队的音频块处理完，再 flush 降噪前瞻/重采样尾巴，最后停采清回调。
+    /// 不能直接调 stop()：它立刻把 active 置 false，队列里还没处理的最后几十毫秒会被丢掉。
+    func finishSamples() {
+        queue.sync {
+            if self.active {
+                if let denoiser = self.denoiser {
+                    let tail = denoiser.flush()
+                    if !tail.isEmpty {
+                        let resampled = self.resampleTo16k(tail)
+                        if !resampled.isEmpty {
+                            self.onSamples?(resampled)
+                        }
+                    }
+                }
+            }
+            self.active = false
+            self.onPacket = nil
+            self.onLevel = nil
+            self.onSamples = nil
+            self.pending.removeAll()
+            self.frame.removeAll()
+            self.pos = 0
+        }
+    }
+
     private func handle(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) {
         guard active else { return }
         guard let channels = buffer.floatChannelData else { return }

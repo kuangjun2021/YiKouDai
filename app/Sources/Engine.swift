@@ -575,48 +575,66 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 离线手动模式：停麦后把整段 16k 音频交给 Whisper 识别
     private func finishListeningOffline() {
-        Capture.shared.stop()
+        // 先把队列里已采到的音频块和 RNNoise 前瞻尾巴全部交出来，再停采，避免最后几个字被截掉
+        Capture.shared.finishSamples()
         setState(.transcribing)
         SoundBoard.shared.play(.received)
-        let turn = current
-        // 等采集队列把最后几帧交出来（最多几十毫秒）
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self = self, let turn = turn, self.current === turn,
-                  self.state == .transcribing else { return }
-            let samples = self.offlineCollector.snapshot()
-            guard samples.count >= 1600 else {
-                self.log("离线识别：没听到声音")
-                self.abort(tone: .error)
-                return
-            }
-            self.offlineCollector.reset()
-            self.log(String(format: "离线识别中（%.1f 秒音频）…", Double(samples.count) / 16000.0))
-            OfflineASR.shared.transcribe(samples: samples, language: nil) { [weak self] result in
-                DispatchQueue.main.async {
-                    guard let self = self, self.current === turn,
-                          self.state == .transcribing else { return }
-                    switch result {
-                    case .failure(let error):
-                        self.log("离线识别失败：\(error.localizedDescription)")
+        guard let turn = current else {
+            abort(tone: .cancelled)
+            return
+        }
+        let samples = offlineCollector.snapshot()
+        offlineCollector.reset()
+        guard samples.count >= 1600 else {
+            log("离线识别：没听到声音")
+            abort(tone: .error)
+            return
+        }
+        if samples.count >= 16000 * 30 {
+            log("离线录音已到 30 秒上限，后面的内容没有录进去")
+        }
+        log(String(format: "离线识别中（%.1f 秒音频）…", Double(samples.count) / 16000.0))
+        // 手动“我说”按设计就是中文，固定中文提示，避免短句/噪声下 Whisper 误判语种走错翻译方向；
+        // 对方语言在设置里固定为 en/ms 时也直接锁定，只有“自动跟随”才让 Whisper 检测
+        let configuredThemLang = Settings.shared.model.theirLanguage
+        let hint: String?
+        if turn.who == .me {
+            hint = "zh"
+        } else if configuredThemLang == "en" || configuredThemLang == "ms" {
+            hint = configuredThemLang
+        } else {
+            hint = nil
+        }
+        OfflineASR.shared.transcribe(samples: samples, language: hint) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.current === turn,
+                      self.state == .transcribing else { return }
+                switch result {
+                case .failure(let error):
+                    self.log("离线识别失败：\(error.localizedDescription)")
+                    self.abort(tone: .error)
+                case .success(let out):
+                    let text = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else {
+                        self.log("没听清")
                         self.abort(tone: .error)
-                    case .success(let out):
-                        let text = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else {
-                            self.log("没听清")
-                            self.abort(tone: .error)
-                            return
-                        }
-                        turn.text = text
-                        let detected = OfflineLanguage.normalize(out.language,
-                                                                 fallback: turn.who == .me ? "zh" : self.lastTheirLanguage)
-                        turn.source = detected
-                        if turn.who == .them && !out.language.isEmpty && detected != "zh" {
-                            self.lastTheirLanguage = detected
-                        }
-                        self.log("离线听到（\(Self.langName(turn.source))）：\(text)")
-                        self.setState(.translating)
-                        self.translateOffline(turn)
+                        return
                     }
+                    turn.text = text
+                    let detected: String
+                    if let hint = hint {
+                        detected = hint
+                    } else {
+                        detected = OfflineLanguage.normalize(out.language,
+                                                             fallback: turn.who == .me ? "zh" : self.lastTheirLanguage)
+                    }
+                    turn.source = detected
+                    if turn.who == .them && (hint != nil || !out.language.isEmpty) && detected != "zh" {
+                        self.lastTheirLanguage = detected
+                    }
+                    self.log("离线听到（\(Self.langName(turn.source))）：\(text)")
+                    self.setState(.translating)
+                    self.translateOffline(turn)
                 }
             }
         }

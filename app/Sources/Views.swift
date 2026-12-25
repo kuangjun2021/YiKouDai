@@ -625,8 +625,11 @@ final class MainController: UIViewController {
     // MARK: 刷新
 
     private func render() {
+        let offlineTag = Settings.shared.model.offlineMode ? " · 离线" : ""
+        // 离线字样多占两位：字号收一点，避免把右边几个入口挤掉
+        stateLabel.font = .systemFont(ofSize: Settings.shared.model.offlineMode ? 20 : 24, weight: .semibold)
         if Engine.shared.isDormant {
-            stateLabel.text = "未开启"
+            stateLabel.text = "未开启" + offlineTag
             stateDot.backgroundColor = .ykMuted
             powerButton.setTitle("开启", for: .normal)
             meButton.setTitle("我说", for: .normal)
@@ -640,7 +643,7 @@ final class MainController: UIViewController {
             return
         }
         let state = Engine.shared.state
-        stateLabel.text = state.rawValue
+        stateLabel.text = state.rawValue + offlineTag
         powerButton.setTitle("退出", for: .normal)
         if state == .idle { meterWidth?.constant = 0 }
         switch state {
@@ -843,6 +846,13 @@ final class HelpController: UIViewController {
         · 只有一个翻译面板；最新一条在最上面，上滑看历史；▶ 重播最新一条；“翻转”给对面看。
         · 放音时停麦；两个人同时说会漏。
         · 路线在 设置 → 自动模式 里改，默认马来语；自动模式不影响手动模式。
+        """))
+
+        stack.addArrangedSubview(section("离线模式（设置 → 翻译引擎）", """
+        · 设置首页“翻译引擎”可切“远端在线 / 本机离线”；离线时完全用手机识别、翻译、朗读，不连后端。
+        · 第一次用切离线前，先到 设置 → 离线模型 点“准备离线模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
+        · 电脑上先下好的 whisper-small 模型可放进 App 的 Application Support/OfflineModels/whisper-small，App 会优先用。
+        · 离线时主页面状态旁会显示“离线”；本机语种判断和朗读音色跟后端略有差异，术语库/外放增强不参与离线翻译。
         """))
 
         stack.addArrangedSubview(section("声音设备（设置 → 声音设备）", """
@@ -1081,6 +1091,7 @@ final class SettingsHomeController: UIViewController {
             Settings.shared.save()
             Engine.shared.note("翻译引擎：\(Settings.shared.model.offlineMode ? "本机离线" : "远端在线")")
             Engine.shared.applySession()
+            AutoEngine.shared.modeDidChange()
         }, for: .valueChanged)
         let engineContent = UIStackView(arrangedSubviews: [
             makeRow("翻译引擎", engineControl),
@@ -2312,6 +2323,21 @@ final class ConnectionController: UIViewController, UITextFieldDelegate {
         stack.addArrangedSubview(testButton)
         stack.addArrangedSubview(resultLabel)
         stack.addArrangedSubview(enterButton)
+        if firstRun {
+            let offlineButton = makeButton("先用本机离线（不需要 Key）", size: 17, weight: .semibold,
+                                           color: .ykBg, background: .ykAmber, radius: 14, height: 50)
+            offlineButton.addTarget(self, action: #selector(enterOffline), for: .touchUpInside)
+            stack.addArrangedSubview(offlineButton)
+            stack.addArrangedSubview(makeLabel("后端连不上或暂时没有 Key 也能先用：识别、翻译、朗读都在手机里。模型到 设置 → 离线模型 里准备。", size: 13, color: .ykMuted))
+        }
+    }
+
+    @objc private func enterOffline() {
+        view.endEditing(true)
+        Settings.shared.model.offlineMode = true
+        collect()
+        Engine.shared.note("翻译引擎：本机离线")
+        (navigationController as? RootController)?.showMain()
     }
 
     private func collect() {
