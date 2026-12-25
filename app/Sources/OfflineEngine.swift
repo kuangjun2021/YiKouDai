@@ -1,0 +1,675 @@
+import Foundation
+import AVFoundation
+import MLKit
+import WhisperKit
+
+// MARK: - 离线错误与语言
+
+enum OfflineError: LocalizedError {
+    case noSpeech
+    case notReady
+    case missingModels(String)
+    case ttsUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .noSpeech:
+            return "没有听到可识别的声音"
+        case .notReady:
+            return "离线模型还没准备好"
+        case .missingModels(let detail):
+            return "离线翻译模型未准备好（首次请联网下载）：\(detail)"
+        case .ttsUnavailable:
+            return "离线朗读不可用"
+        }
+    }
+}
+
+enum OfflineLanguage {
+    /// Whisper/ML Kit 的语种统一到 App 内部的 zh / en / ms
+    static func normalize(_ raw: String, fallback: String = "en") -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value.isEmpty { return fallback }
+        if value.hasPrefix("zh") || value == "yue" || value == "cmn" || value == "chinese" { return "zh" }
+        if value.hasPrefix("ms") || value == "id" || value == "zsm" || value == "malay" { return "ms" }
+        if value.hasPrefix("en") || value == "english" { return "en" }
+        return fallback
+    }
+
+    static func whisperCode(_ code: String) -> String? {
+        switch code {
+        case "zh": return "zh"
+        case "en": return "en"
+        case "ms": return "ms"
+        default: return nil
+        }
+    }
+}
+
+// MARK: - 离线模型路径
+
+enum OfflinePaths {
+    static var root: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("OfflineModels", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// 我们手工导入的目录（模型文件和 tokenizer 都放这里）
+    static var canonicalWhisperFolder: URL {
+        root.appendingPathComponent("whisper-small", isDirectory: true)
+    }
+
+    /// WhisperKit 自动从 HuggingFace 下载后的缓存目录
+    static var cachedWhisperFolder: URL {
+        root.appendingPathComponent("models/argmaxinc/whisperkit-coreml/openai_whisper-small", isDirectory: true)
+    }
+
+    static var cachedTokenizerFolder: URL {
+        root.appendingPathComponent("models/openai/whisper-small", isDirectory: true)
+    }
+
+    static func hasWhisperModelFiles(at folder: URL) -> Bool {
+        let fm = FileManager.default
+        for name in ["MelSpectrogram", "AudioEncoder", "TextDecoder"] {
+            let mlmodelc = folder.appendingPathComponent(name + ".mlmodelc")
+            let mlpackage = folder.appendingPathComponent(name + ".mlpackage")
+            if !fm.fileExists(atPath: mlmodelc.path) && !fm.fileExists(atPath: mlpackage.path) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func hasTokenizer(at folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent("tokenizer.json").path)
+    }
+
+    static func localWhisperFolder() -> URL? {
+        let candidates = [canonicalWhisperFolder, cachedWhisperFolder]
+        for folder in candidates where hasWhisperModelFiles(at: folder) {
+            if hasTokenizer(at: folder) || hasTokenizer(at: cachedTokenizerFolder) {
+                return folder
+            }
+        }
+        return nil
+    }
+
+    static var whisperModelPresent: Bool {
+        localWhisperFolder() != nil
+    }
+}
+
+// MARK: - 手动模式录音采样收集
+
+final class OfflineAudioCollector {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+    private let maxSamples = 16000 * 30
+
+    func reset() {
+        lock.lock()
+        samples.removeAll()
+        lock.unlock()
+    }
+
+    func append(_ newSamples: [Float]) {
+        guard !newSamples.isEmpty else { return }
+        lock.lock()
+        if samples.count < maxSamples {
+            let room = maxSamples - samples.count
+            if newSamples.count <= room {
+                samples.append(contentsOf: newSamples)
+            } else {
+                samples.append(contentsOf: newSamples.prefix(room))
+            }
+        }
+        lock.unlock()
+    }
+
+    func snapshot() -> [Float] {
+        lock.lock()
+        let copy = samples
+        lock.unlock()
+        return copy
+    }
+}
+
+// MARK: - 自动模式本地 VAD 断句
+
+/// 轻量的能量 VAD：持续攒 16k 采样，检测到说话并静音约 1 秒后交出一段音频。
+final class OfflineVAD {
+    private let sampleRate: Double = 16000
+    private let frameSize = 320          // 20ms
+    private let preRollLimit = 4800      // 0.3s 预卷，避免吃开头
+    private let minSegment = 6400        // 0.4s
+    private let maxSegment = 16000 * 14  // 单段最长 14 秒
+    private let endSilence = 14400       // 0.9s 静音收尾
+    private let startFloor: Float = 0.012
+
+    private var pending: [Float] = []
+    private var preRoll: [Float] = []
+    private var segment: [Float] = []
+    private var inSpeech = false
+    private var speechFrames = 0
+    private var silenceSamples = 0
+    private var noiseFloor: Float = 0.01
+
+    func reset() {
+        pending.removeAll()
+        preRoll.removeAll()
+        segment.removeAll()
+        inSpeech = false
+        speechFrames = 0
+        silenceSamples = 0
+    }
+
+    /// 喂入任意长度的 16k 采样；攒够一句返回该句采样，否则返回 nil
+    func append(_ samples: [Float]) -> [Float]? {
+        guard !samples.isEmpty else { return nil }
+        pending.append(contentsOf: samples)
+        var emitted: [Float]?
+        while pending.count >= frameSize {
+            let frame = Array(pending.prefix(frameSize))
+            pending.removeFirst(frameSize)
+            var sum: Float = 0
+            for value in frame { sum += value * value }
+            let rms = (sum / Float(frameSize)).squareRoot()
+            if !inSpeech {
+                if rms < 0.15 {
+                    noiseFloor = noiseFloor * 0.995 + rms * 0.005
+                }
+                let threshold = max(startFloor, noiseFloor * 3.0)
+                if rms > threshold {
+                    speechFrames += 1
+                    if speechFrames >= 2 {
+                        inSpeech = true
+                        silenceSamples = 0
+                        segment = preRoll
+                        preRoll.removeAll()
+                        segment.append(contentsOf: frame)
+                    } else {
+                        preRoll.append(contentsOf: frame)
+                        trimPreRoll()
+                    }
+                } else {
+                    speechFrames = 0
+                    preRoll.append(contentsOf: frame)
+                    trimPreRoll()
+                }
+            } else {
+                segment.append(contentsOf: frame)
+                let silenceThreshold = max(0.010, noiseFloor * 2.0)
+                if rms < silenceThreshold {
+                    silenceSamples += frameSize
+                } else {
+                    silenceSamples = 0
+                }
+                if segment.count >= maxSegment {
+                    if segment.count >= minSegment { emitted = trimTrailingSilence(segment) }
+                    resetSegment()
+                    break
+                }
+                if silenceSamples >= endSilence {
+                    if segment.count >= minSegment { emitted = trimTrailingSilence(segment) }
+                    resetSegment()
+                    break
+                }
+            }
+        }
+        return emitted
+    }
+
+    private func trimPreRoll() {
+        if preRoll.count > preRollLimit {
+            preRoll.removeFirst(preRoll.count - preRollLimit)
+        }
+    }
+
+    private func trimTrailingSilence(_ input: [Float]) -> [Float] {
+        let keepFloor = Int(0.3 * sampleRate)
+        let trim = min(endSilence, max(0, input.count - keepFloor))
+        if trim <= 0 { return input }
+        return Array(input.prefix(input.count - trim))
+    }
+
+    private func resetSegment() {
+        segment.removeAll()
+        preRoll.removeAll()
+        inSpeech = false
+        speechFrames = 0
+        silenceSamples = 0
+    }
+}
+
+// MARK: - 离线语音识别（WhisperKit）
+
+final class OfflineASR {
+    static let shared = OfflineASR()
+
+    private var pipe: WhisperKit?
+    private var isLoading = false
+    private var waiters: [(Error?) -> Void] = []
+    private var jobs: [() -> Void] = []
+    private var jobRunning = false
+
+    private init() {}
+
+    var isReady: Bool { pipe != nil }
+
+    /// 准备 Whisper 模型：优先用 Application Support/OfflineModels/whisper-small（手工放进去的），
+    /// 没有就按 WhisperKit 默认方式从 HuggingFace 下载一次（需要联网）。
+    func prepare(completion: ((Error?) -> Void)? = nil) {
+        DispatchQueue.main.async {
+            if self.pipe != nil {
+                completion?(nil)
+                return
+            }
+            if let completion = completion { self.waiters.append(completion) }
+            if self.isLoading { return }
+            self.isLoading = true
+            let root = OfflinePaths.root
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let localFolder = OfflinePaths.localWhisperFolder()
+            Task {
+                do {
+                    let config: WhisperKitConfig
+                    if let folder = localFolder {
+                        config = WhisperKitConfig(modelFolder: folder.path,
+                                                  tokenizerFolder: root,
+                                                  verbose: false,
+                                                  prewarm: false,
+                                                  load: true,
+                                                  download: false)
+                    } else {
+                        config = WhisperKitConfig(model: "openai_whisper-small",
+                                                  downloadBase: root,
+                                                  verbose: false,
+                                                  prewarm: false,
+                                                  load: true,
+                                                  download: true)
+                    }
+                    let created = try await WhisperKit(config)
+                    DispatchQueue.main.async { self.finishLoad(.success(created)) }
+                } catch {
+                    DispatchQueue.main.async { self.finishLoad(.failure(error)) }
+                }
+            }
+        }
+    }
+
+    private func finishLoad(_ result: Result<WhisperKit, Error>) {
+        isLoading = false
+        switch result {
+        case .success(let created):
+            pipe = created
+        case .failure:
+            pipe = nil
+        }
+        let callbacks = waiters
+        waiters.removeAll()
+        for callback in callbacks {
+            switch result {
+            case .success:
+                callback(nil)
+            case .failure(let error):
+                callback(error)
+            }
+        }
+    }
+
+    func transcribe(samples: [Float], language: String? = nil,
+                    completion: @escaping (Result<(text: String, language: String), Error>) -> Void) {
+        let audio = samples
+        DispatchQueue.main.async {
+            guard audio.count >= 1600 else {
+                completion(.failure(OfflineError.noSpeech))
+                return
+            }
+            self.jobs.append { [weak self] in
+                guard let self = self else { return }
+                self.prepare { error in
+                    if let error = error {
+                        DispatchQueue.main.async {
+                            completion(.failure(error))
+                            self.finishJob()
+                        }
+                        return
+                    }
+                    guard let pipe = self.pipe else {
+                        DispatchQueue.main.async {
+                            completion(.failure(OfflineError.notReady))
+                            self.finishJob()
+                        }
+                        return
+                    }
+                    let hint = language.flatMap { OfflineLanguage.whisperCode($0) }
+                    Task {
+                        do {
+                            var options = DecodingOptions()
+                            options.task = .transcribe
+                            options.language = hint
+                            options.usePrefillPrompt = true
+                            options.detectLanguage = (hint == nil)
+                            options.withoutTimestamps = true
+                            options.skipSpecialTokens = true
+                            options.noSpeechThreshold = 0.6
+                            options.logProbThreshold = -1.0
+                            let results = try await pipe.transcribe(audioArray: audio, decodeOptions: options)
+                            let text = results.map { $0.text }.joined(separator: " ")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            let lang = results.compactMap { $0.language.isEmpty ? nil : $0.language }.first
+                                ?? (hint ?? "")
+                            DispatchQueue.main.async {
+                                completion(.success((text: text, language: lang)))
+                                self.finishJob()
+                            }
+                        } catch {
+                            DispatchQueue.main.async {
+                                completion(.failure(error))
+                                self.finishJob()
+                            }
+                        }
+                    }
+                }
+            }
+            self.runNextJob()
+        }
+    }
+
+    private func runNextJob() {
+        guard !jobRunning, !jobs.isEmpty else { return }
+        jobRunning = true
+        let job = jobs.removeFirst()
+        job()
+    }
+
+    private func finishJob() {
+        jobRunning = false
+        runNextJob()
+    }
+}
+
+// MARK: - 离线翻译（ML Kit Translate）
+
+final class OfflineTranslator {
+    static let shared = OfflineTranslator()
+
+    private var translators: [String: Translator] = [:]
+
+    private init() {}
+
+    static func mlLanguage(_ code: String) -> TranslateLanguage? {
+        switch code {
+        case "zh": return .chinese
+        case "en": return .english
+        case "ms": return .malay
+        default: return nil
+        }
+    }
+
+    private func translator(from source: TranslateLanguage, to target: TranslateLanguage) -> Translator {
+        let key = source.rawValue + ">" + target.rawValue
+        if let existing = translators[key] { return existing }
+        let options = TranslatorOptions(sourceLanguage: source, targetLanguage: target)
+        let created = Translator.translator(options: options)
+        translators[key] = created
+        return created
+    }
+
+    /// 翻译一段文字到多个目标语言。source 不在 zh/en/ms 时按 zh 处理。
+    func translate(text: String, source: String, targets: [String],
+                   completion: @escaping (Result<[String: String], Error>) -> Void) {
+        DispatchQueue.main.async {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                completion(.success([:]))
+                return
+            }
+            let sourceCode = OfflineLanguage.normalize(source, fallback: "zh")
+            guard let sourceLang = Self.mlLanguage(sourceCode) else {
+                completion(.failure(OfflineError.missingModels("不支持的语言：\(source)")))
+                return
+            }
+            var results: [String: String] = [:]
+            var firstError: String?
+            var jobs: [(String, Translator)] = []
+            for rawTarget in targets {
+                let targetCode = OfflineLanguage.normalize(rawTarget, fallback: rawTarget)
+                if targetCode == sourceCode {
+                    results[rawTarget] = trimmed
+                    continue
+                }
+                guard let targetLang = Self.mlLanguage(targetCode) else {
+                    results[rawTarget] = trimmed
+                    continue
+                }
+                jobs.append((rawTarget, self.translator(from: sourceLang, to: targetLang)))
+            }
+            guard !jobs.isEmpty else {
+                completion(.success(results))
+                return
+            }
+            self.translateNext(jobs: jobs, index: 0, trimmed: trimmed,
+                               results: results, firstError: firstError, completion: completion)
+        }
+    }
+
+    private func translateNext(jobs: [(String, Translator)], index: Int, trimmed: String,
+                               results: [String: String], firstError: String?,
+                               completion: @escaping (Result<[String: String], Error>) -> Void) {
+        if index >= jobs.count {
+            if let firstError = firstError {
+                completion(.failure(OfflineError.missingModels(firstError)))
+            } else {
+                completion(.success(results))
+            }
+            return
+        }
+        let (rawTarget, tr) = jobs[index]
+        tr.downloadModelIfNeeded { [weak self] error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    let nextError = firstError ?? error.localizedDescription
+                    self?.translateNext(jobs: jobs, index: index + 1, trimmed: trimmed,
+                                        results: results, firstError: nextError, completion: completion)
+                    return
+                }
+                tr.translate(trimmed) { translated, error in
+                    DispatchQueue.main.async {
+                        var updated = results
+                        var nextError = firstError
+                        if let error = error {
+                            if nextError == nil { nextError = error.localizedDescription }
+                        } else if let translated = translated {
+                            updated[rawTarget] = translated
+                        }
+                        self?.translateNext(jobs: jobs, index: index + 1, trimmed: trimmed,
+                                            results: updated, firstError: nextError, completion: completion)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 逐对确保模型下载好（中文/英文/马来语）；首次需要联网
+    func prepare(completion: @escaping (Error?) -> Void) {
+        DispatchQueue.main.async {
+            let pairs: [(String, String)] = [("zh", "en"), ("zh", "ms"), ("en", "zh"), ("ms", "zh")]
+            self.prepareNext(pairs: pairs, index: 0, firstError: nil, completion: completion)
+        }
+    }
+
+    private func prepareNext(pairs: [(String, String)], index: Int, firstError: Error?,
+                             completion: @escaping (Error?) -> Void) {
+        if let firstError = firstError {
+            completion(firstError)
+            return
+        }
+        if index >= pairs.count {
+            completion(nil)
+            return
+        }
+        let pair = pairs[index]
+        guard let source = Self.mlLanguage(pair.0), let target = Self.mlLanguage(pair.1) else {
+            self.prepareNext(pairs: pairs, index: index + 1, firstError: nil, completion: completion)
+            return
+        }
+        let tr = self.translator(from: source, to: target)
+        tr.downloadModelIfNeeded { [weak self] error in
+            DispatchQueue.main.async {
+                self?.prepareNext(pairs: pairs, index: index + 1, firstError: error, completion: completion)
+            }
+        }
+    }
+
+    /// 中文/马来语模型是否已下载；英语是 ML Kit 内置模型，不需要下载
+    func downloadedStatus() -> [String: Bool] {
+        let manager = ModelManager.modelManager()
+        let zh = manager.isModelDownloaded(TranslateRemoteModel.translateRemoteModel(language: .chinese))
+        let ms = manager.isModelDownloaded(TranslateRemoteModel.translateRemoteModel(language: .malay))
+        return ["zh": zh, "en": true, "ms": ms]
+    }
+}
+
+// MARK: - 离线朗读（系统 AVSpeechSynthesizer）
+
+final class OfflineTTS: NSObject, AVSpeechSynthesizerDelegate {
+    static let shared = OfflineTTS()
+
+    private let synthesizer = AVSpeechSynthesizer()
+    private var finishHandler: (() -> Void)?
+    private var currentUtterance: AVSpeechUtterance?
+    private var timeoutWork: DispatchWorkItem?
+
+    private override init() {
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    func speak(text: String, lang: String, rate: Int, onFinish: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                onFinish()
+                return
+            }
+            self.timeoutWork?.cancel()
+            self.timeoutWork = nil
+            // 先把上一条停掉并清空回调；旧 utterance 的 didCancel 会因为不是 current 而被忽略
+            if self.synthesizer.isSpeaking || self.synthesizer.isPaused {
+                self.currentUtterance = nil
+                self.finishHandler = nil
+                self.synthesizer.stopSpeaking(at: .immediate)
+            }
+            let utterance = AVSpeechUtterance(string: trimmed)
+            let languageCode = Self.voiceLanguage(for: lang)
+            utterance.voice = AVSpeechSynthesisVoice(language: languageCode)
+                ?? AVSpeechSynthesisVoice(language: "en-US")
+            let scaled = AVSpeechUtteranceDefaultSpeechRate * Float(max(50, min(150, rate))) / 100.0
+            utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
+                                 max(AVSpeechUtteranceMinimumSpeechRate, scaled))
+            utterance.volume = 1.0
+            self.currentUtterance = utterance
+            self.finishHandler = onFinish
+            self.synthesizer.speak(utterance)
+            // 兜底：万一系统合成器没有回调，也别让状态卡在“朗读中”
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.currentUtterance === utterance else { return }
+                self.currentUtterance = nil
+                let handler = self.finishHandler
+                self.finishHandler = nil
+                self.synthesizer.stopSpeaking(at: .immediate)
+                DispatchQueue.main.async { handler?() }
+            }
+            self.timeoutWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(3.0, Double(trimmed.count) * 0.3 + 2.0),
+                                          execute: work)
+        }
+    }
+
+    /// 取消当前朗读，不触发回调
+    func cancel() {
+        DispatchQueue.main.async {
+            self.timeoutWork?.cancel()
+            self.timeoutWork = nil
+            self.currentUtterance = nil
+            self.finishHandler = nil
+            if self.synthesizer.isSpeaking || self.synthesizer.isPaused {
+                self.synthesizer.stopSpeaking(at: .immediate)
+            }
+        }
+    }
+
+    private func finish(_ utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async {
+            guard utterance === self.currentUtterance else { return }
+            self.timeoutWork?.cancel()
+            self.timeoutWork = nil
+            self.currentUtterance = nil
+            let handler = self.finishHandler
+            self.finishHandler = nil
+            handler?()
+        }
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                           didFinish utterance: AVSpeechUtterance) {
+        finish(utterance)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                           didCancel utterance: AVSpeechUtterance) {
+        finish(utterance)
+    }
+
+    private static func voiceLanguage(for lang: String) -> String {
+        switch lang {
+        case "zh": return "zh-CN"
+        case "ms": return "ms-MY"
+        default: return "en-US"
+        }
+    }
+}
+
+// MARK: - 离线模型管理（设置页用）
+
+enum OfflineModelManager {
+    static func statusText() -> (whisper: String, translate: String) {
+        let whisper: String
+        if OfflineASR.shared.isReady {
+            whisper = "已加载就绪"
+        } else if OfflinePaths.whisperModelPresent {
+            whisper = "已安装（使用时加载）"
+        } else {
+            whisper = "未下载（首次使用会联网下载约 490MB）"
+        }
+        let downloaded = OfflineTranslator.shared.downloadedStatus()
+        let zh = downloaded["zh"] == true ? "✓" : "—"
+        let ms = downloaded["ms"] == true ? "✓" : "—"
+        let translate = "中文 \(zh)　马来语 \(ms)　英语 内置"
+        return (whisper, translate)
+    }
+
+    /// 依次准备翻译模型和 Whisper 模型；需要联网
+    static func prepareAll(progress: @escaping (String) -> Void,
+                           completion: @escaping (Error?) -> Void) {
+        progress("正在准备离线翻译模型…")
+        OfflineTranslator.shared.prepare { translateError in
+            DispatchQueue.main.async {
+                if let translateError = translateError {
+                    completion(translateError)
+                    return
+                }
+                progress("翻译模型就绪，正在准备 Whisper 识别模型（约 490MB，首次较慢）…")
+                OfflineASR.shared.prepare { asrError in
+                    DispatchQueue.main.async {
+                        completion(asrError)
+                    }
+                }
+            }
+        }
+    }
+}

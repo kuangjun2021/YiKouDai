@@ -54,6 +54,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     private var current: Turn?
     private var asr: AsrSession?
+    /// 离线模式录下的 16k 采样（线程安全）
+    private let offlineCollector = OfflineAudioCollector()
     private var speaker: AVAudioPlayer?
     private var announcer: AVAudioPlayer?
     private var lastTheirLanguage = "ms"
@@ -454,7 +456,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     private func beginTurn(_ who: Who, auto: Bool) {
         guard state == .idle else { return }
-        guard Settings.shared.isConfigured else {
+        guard Settings.shared.model.offlineMode || Settings.shared.isConfigured else {
             log("还没填 Key，先到 设置 → 连接 里填")
             SoundBoard.shared.play(.error)
             return
@@ -501,6 +503,22 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private func openMic(_ who: Who, turn: Turn) {
         let settings = Settings.shared.model
         let channel = who == .me ? settings.myChannel : settings.theirChannel
+        if settings.offlineMode {
+            offlineCollector.reset()
+            do {
+                try Capture.shared.start(
+                    channel: channel,
+                    onPacket: { _ in },
+                    onLevel: { [weak self] level in DispatchQueue.main.async { self?.onLevel?(level) } },
+                    onSamples: { [weak self] samples in self?.offlineCollector.append(samples) })
+            } catch {
+                log("录音启动失败：\(error.localizedDescription)")
+                abort(tone: .error)
+                return
+            }
+            log("麦克风（离线）：" + Capture.inputDescription())
+            return
+        }
         let session = AsrSession()
         asr = session
         // 电脑版同款：手动一轮在 start 后先补 350 毫秒纯静音，再送真实麦克风声音。
@@ -537,6 +555,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 说完了：停录音，等识别结果。有没有听到内容交给后端判断（final 或 turn_end）
     private func finishListening() {
+        if Settings.shared.model.offlineMode {
+            finishListeningOffline()
+            return
+        }
         // 先把攒着不够一包的尾巴（最多半秒）交出去，再停麦，最后一个字不会卡在半包里
         if let tail = Capture.shared.takePartialPacket() { asr?.sendAudio(tail) }
         Capture.shared.stop()
@@ -549,6 +571,55 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         setState(.transcribing)
         SoundBoard.shared.play(.received)
         session.finish()
+    }
+
+    /// 离线手动模式：停麦后把整段 16k 音频交给 Whisper 识别
+    private func finishListeningOffline() {
+        Capture.shared.stop()
+        setState(.transcribing)
+        SoundBoard.shared.play(.received)
+        let turn = current
+        // 等采集队列把最后几帧交出来（最多几十毫秒）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self, let turn = turn, self.current === turn,
+                  self.state == .transcribing else { return }
+            let samples = self.offlineCollector.snapshot()
+            guard samples.count >= 1600 else {
+                self.log("离线识别：没听到声音")
+                self.abort(tone: .error)
+                return
+            }
+            self.offlineCollector.reset()
+            self.log(String(format: "离线识别中（%.1f 秒音频）…", Double(samples.count) / 16000.0))
+            OfflineASR.shared.transcribe(samples: samples, language: nil) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self = self, let turn = turn, self.current === turn,
+                          self.state == .transcribing else { return }
+                    switch result {
+                    case .failure(let error):
+                        self.log("离线识别失败：\(error.localizedDescription)")
+                        self.abort(tone: .error)
+                    case .success(let out):
+                        let text = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else {
+                            self.log("没听清")
+                            self.abort(tone: .error)
+                            return
+                        }
+                        turn.text = text
+                        let detected = OfflineLanguage.normalize(out.language,
+                                                                 fallback: turn.who == .me ? "zh" : self.lastTheirLanguage)
+                        turn.source = detected
+                        if turn.who == .them && !out.language.isEmpty && detected != "zh" {
+                            self.lastTheirLanguage = detected
+                        }
+                        self.log("离线听到（\(Self.langName(turn.source))）：\(text)")
+                        self.setState(.translating)
+                        self.translateOffline(turn)
+                    }
+                }
+            }
+        }
     }
 
     private func handleResult(_ result: Result<Transcription, Error>) {
@@ -578,6 +649,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     /// 合并接口 /v1/speak：一次公网往返先拿译文、紧接着带回声音（老后端/无音频时回退老两步）
     private func translate(_ turn: Turn, attempt: Int = 1) {
+        if Settings.shared.model.offlineMode {
+            translateOffline(turn)
+            return
+        }
         let settings = Settings.shared.model
         let terms = settings.termsEnabled
         let targets = turn.who == .me ? ["en", "ms"] : ["zh"]
@@ -640,6 +715,60 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                     }
                 }
             })
+    }
+
+    /// 离线翻译：用 ML Kit 本地模型，结果结构保持和远端一样；随后用系统 TTS 朗读
+    private func translateOffline(_ turn: Turn) {
+        let targets = turn.who == .me ? ["en", "ms"] : ["zh"]
+        let started = Date()
+        OfflineTranslator.shared.translate(text: turn.text, source: turn.source, targets: targets) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.current === turn, self.state == .translating else { return }
+                switch result {
+                case .failure(let error):
+                    self.log("离线翻译失败：\(error.localizedDescription)")
+                    self.abort(tone: .error)
+                case .success(let translations):
+                    turn.translations = translations
+                    self.log(String(format: "离线翻译用了 %.2f 秒", Date().timeIntervalSince(started)))
+                    self.speakOffline(turn)
+                }
+            }
+        }
+    }
+
+    private func offlineSpeechGoal(for turn: Turn) -> (lang: String, text: String) {
+        if turn.who == .me {
+            let lang = spokenLanguage()
+            let text = turn.translations[lang] ?? turn.translations["ms"] ?? turn.translations["en"] ?? ""
+            return (lang, text)
+        }
+        return ("zh", turn.translations["zh"] ?? "")
+    }
+
+    private func speakOffline(_ turn: Turn) {
+        let goal = offlineSpeechGoal(for: turn)
+        guard !goal.text.isEmpty else {
+            log("没有可读的译文")
+            setState(.idle)
+            settleBluetoothStandby()
+            return
+        }
+        turn.spokenLang = goal.lang
+        playingWho = turn.who
+        onPlaybackChange?(turn.who)
+        setState(.speaking)
+        log("离线朗读（\(Self.langName(goal.lang))）")
+        OfflineTTS.shared.speak(text: goal.text, lang: goal.lang, rate: Self.rate(for: goal.lang)) { [weak self, weak turn] in
+            DispatchQueue.main.async {
+                guard let self = self, let turn = turn, self.current === turn, self.state == .speaking else { return }
+                self.playingWho = nil
+                self.onPlaybackChange?(nil)
+                self.setState(.idle)
+                self.afterSpeaking()
+                self.settleBluetoothStandby()
+            }
+        }
     }
 
     /// 这一回合要播的语言：我说按设置，对方说中文；不能和源语言相同（/v1/speak 会过滤掉源语言）
@@ -819,6 +948,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     func stopSpeaking() {
         speakGuard?.cancel()
+        OfflineTTS.shared.cancel()
         speaker?.stop()
         speaker = nil
         if state == .speaking { setState(.idle) }
@@ -834,6 +964,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             player.stop()
             speaker = nil
         }
+        OfflineTTS.shared.cancel()
+        offlineCollector.reset()
         playingWho = nil
         onPlaybackChange?(nil)
         Capture.shared.stop()
@@ -852,6 +984,14 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     /// 再读一遍上一句（耳机“上一曲”用）：最近一条有声音的回合
     func replayLast() {
         guard state == .idle else { return }
+        if Settings.shared.model.offlineMode {
+            guard let turn = turns.last(where: { !offlineSpeechGoal(for: $0).text.isEmpty }) else {
+                log("还没有可重读的句子")
+                return
+            }
+            speakOffline(turn)
+            return
+        }
         guard let turn = turns.last(where: { $0.audio != nil }), let data = turn.audio else {
             log("还没有可重读的句子")
             return
@@ -868,6 +1008,16 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
         guard state == .idle || state == .speaking else {
             log("重播失败：这一句还在处理")
+            return
+        }
+        if Settings.shared.model.offlineMode {
+            guard let turn = turns.last(where: { $0.who == who }),
+                  !offlineSpeechGoal(for: turn).text.isEmpty else {
+                log("重播失败：\(who == .me ? "我" : "对方")这一句还没有声音")
+                return
+            }
+            if state == .speaking { stopSpeaking() }
+            speakOffline(turn)
             return
         }
         guard let turn = turns.last(where: { $0.who == who }), let data = turn.audio else {
@@ -891,13 +1041,17 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
     private func announceLanguage() {
         let lang = Settings.shared.model.theirLanguage
         log("对方语言改为：\(Self.langName(lang))")
-        guard Settings.shared.isConfigured else { return }
         let spoken: (text: String, lang: String)
         switch lang {
         case "ms": spoken = (text: "Bahasa Melayu", lang: "ms")
         case "en": spoken = (text: "English", lang: "en")
         default: spoken = (text: "自动跟随对方的语言", lang: "zh")
         }
+        if Settings.shared.model.offlineMode {
+            OfflineTTS.shared.speak(text: spoken.text, lang: spoken.lang, rate: Self.rate(for: spoken.lang)) {}
+            return
+        }
+        guard Settings.shared.isConfigured else { return }
         Backend.shared.tts(text: spoken.text, lang: spoken.lang, voice: Self.voice(for: spoken.lang),
                            rate: Self.rate(for: spoken.lang), terms: false) { [weak self] result in
             DispatchQueue.main.async {
@@ -918,11 +1072,29 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
                        "en": "Hello, this is the English voice.",
                        "ms": "Helo, ini suara Bahasa Melayu."]
         let text = phrases[lang] ?? "Hello"
+        if Settings.shared.model.offlineMode {
+            if isDormant {
+                done("已停止（省电）。先点主页右上角『恢复』")
+                return
+            }
+            let started = Date()
+            OfflineTTS.shared.speak(text: text, lang: lang, rate: Self.rate(for: lang)) { [weak self] in
+                DispatchQueue.main.async {
+                    let waited = String(format: "%.1f", Date().timeIntervalSince(started))
+                    self?.log("离线试听朗读完成（\(waited) 秒）")
+                    done("离线朗读已播放（\(waited) 秒）")
+                }
+            }
+            return
+        }
         guard Settings.shared.isConfigured else {
             done("还没填 Key，先到 设置 → 连接 里填")
             return
         }
-        if isDormant { done("已停止（省电）。先点主页右上角『恢复』") ; return }
+        if isDormant {
+            done("已停止（省电）。先点主页右上角『恢复』")
+            return
+        }
         let started = Date()
         Backend.shared.tts(text: text, lang: lang, voice: Self.voice(for: lang), rate: Self.rate(for: lang), terms: false, timeout: lang == "ms" ? 20 : 30) { [weak self] result in
             DispatchQueue.main.async {

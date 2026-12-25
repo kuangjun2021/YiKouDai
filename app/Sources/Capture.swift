@@ -22,6 +22,8 @@ final class Capture {
     private var frame: [Int16] = []
     private var onPacket: ((Data) -> Void)?
     private var onLevel: ((Float) -> Void)?
+    /// 离线/本机识别用：未经 8k 抽取的 16k 单声道浮点采样
+    private var onSamples: (([Float]) -> Void)?
     private var denoiser: RNNoiseDenoiser?
     /// 上一次配会话时选中的麦是不是蓝牙 HFP 麦。待命退回 .playback 后 availableInputs 就查不到输入了，靠这里记住
     private(set) static var selectedIsBluetoothMic = false
@@ -278,6 +280,7 @@ final class Capture {
         queue.sync {
             onPacket = nil
             onLevel = nil
+            onSamples = nil
             pending.removeAll()
             frame.removeAll()
             pos = 0
@@ -347,7 +350,8 @@ final class Capture {
     }
 
     /// 开始收这一句的音频。引擎没点着才现场开（只应在前台发生）
-    func start(channel: Int, onPacket: @escaping (Data) -> Void, onLevel: @escaping (Float) -> Void) throws {
+    func start(channel: Int, onPacket: @escaping (Data) -> Void, onLevel: @escaping (Float) -> Void,
+               onSamples: (([Float]) -> Void)? = nil) throws {
         hot = true
         // 热麦已经在跑：不要再 setActive/重开引擎，后台做这些会被 iOS 拒
         if !running || !engine.isRunning {
@@ -364,6 +368,7 @@ final class Capture {
             decPhase = 0
             self.onPacket = onPacket
             self.onLevel = onLevel
+            self.onSamples = onSamples
             refreshDenoiserLocked()
             denoiser?.reset()
         }
@@ -476,6 +481,7 @@ final class Capture {
         queue.async { [weak self] in
             self?.onPacket = nil
             self?.onLevel = nil
+            self?.onSamples = nil
             self?.pending.removeAll()
             self?.frame.removeAll()
             self?.pos = 0
@@ -535,7 +541,9 @@ final class Capture {
             onLevel?((sum / Float(end - start)).squareRoot())
             start = end
         }
-        frame.append(contentsOf: toUpload(resampleTo16k(processed)))
+        let resampled16k = resampleTo16k(processed)
+        onSamples?(resampled16k)
+        frame.append(contentsOf: toUpload(resampled16k))
         let size = packetSamples
         while frame.count >= size {
             let chunk = Array(frame[0..<size])

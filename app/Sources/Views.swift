@@ -205,7 +205,12 @@ final class RootController: UINavigationController {
         navigationBar.barTintColor = .ykBg
         navigationBar.tintColor = .ykAccent
         navigationBar.titleTextAttributes = [.foregroundColor: UIColor.ykFg]
-        let first: UIViewController = Settings.shared.isConfigured ? MainController() : ConnectionController(firstRun: true)
+        let first: UIViewController
+        if Settings.shared.isConfigured || Settings.shared.model.offlineMode {
+            first = MainController()
+        } else {
+            first = ConnectionController(firstRun: true)
+        }
         setViewControllers([first], animated: false)
     }
 
@@ -1065,6 +1070,29 @@ final class SettingsHomeController: UIViewController {
         translateContent.spacing = 10
         stack.addArrangedSubview(card(translateContent))
 
+        // 翻译引擎：远端在线 / 本机离线
+        let engineControl = UISegmentedControl(items: ["远端在线", "本机离线"])
+        engineControl.selectedSegmentIndex = Settings.shared.model.offlineMode ? 1 : 0
+        engineControl.selectedSegmentTintColor = .ykAccent
+        engineControl.setTitleTextAttributes([.foregroundColor: UIColor.ykFg], for: .normal)
+        engineControl.setTitleTextAttributes([.foregroundColor: UIColor.ykBg], for: .selected)
+        engineControl.addAction(UIAction { _ in
+            Settings.shared.model.offlineMode = engineControl.selectedSegmentIndex == 1
+            Settings.shared.save()
+            Engine.shared.note("翻译引擎：\(Settings.shared.model.offlineMode ? "本机离线" : "远端在线")")
+            Engine.shared.applySession()
+        }, for: .valueChanged)
+        let engineContent = UIStackView(arrangedSubviews: [
+            makeRow("翻译引擎", engineControl),
+            makeLabel("本机离线：识别、翻译、朗读全在手机里完成，不连后端；首次使用前先到下面「离线模型」把模型下载好。远端在线：保持原来的服务器翻译。", size: 13, color: .ykMuted),
+        ])
+        engineContent.axis = .vertical
+        engineContent.spacing = 10
+        stack.addArrangedSubview(card(engineContent))
+
+        stack.addArrangedSubview(makeNavRow("离线模型", "下载/检查本机离线用的 Whisper 和翻译模型") { [weak self] in
+            self?.navigationController?.pushViewController(OfflineSettingsController(), animated: true)
+        })
         stack.addArrangedSubview(makeNavRow("自动模式", "安静环境用；设置中文播报成马来语还是英语") { [weak self] in
             self?.navigationController?.pushViewController(AutoSettingsController(), animated: true)
         })
@@ -1111,6 +1139,67 @@ final class SettingsHomeController: UIViewController {
         let footer = makeLabel("译口袋 \(version)（\(build)）", size: 12, color: .ykMuted)
         footer.textAlignment = .center
         stack.addArrangedSubview(footer)
+    }
+}
+
+// MARK: - 离线模型设置
+
+final class OfflineSettingsController: UIViewController {
+    private let whisperLabel = makeLabel("", size: 14, color: .ykFg)
+    private let translateLabel = makeLabel("", size: 14, color: .ykFg)
+    private let statusLabel = makeLabel("", size: 13, color: .ykMuted)
+    private let prepareButton = makeButton("准备离线模型（需联网）", size: 17, weight: .semibold,
+                                           color: .ykBg, background: .ykAccent, radius: 14, height: 50)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "离线模型"
+        view.backgroundColor = .ykBg
+        let stack = makeForm(in: view)
+        stack.addArrangedSubview(makeLabel("离线模式需要两组模型：Whisper 识别（small，约 490MB）和 ML Kit 翻译模型（中文/马来语，各几十 MB）。首次联网下载完后，之后可以全程断网使用。", size: 14, color: .ykMuted))
+        whisperLabel.numberOfLines = 0
+        translateLabel.numberOfLines = 0
+        statusLabel.numberOfLines = 0
+        stack.addArrangedSubview(whisperLabel)
+        stack.addArrangedSubview(translateLabel)
+        prepareButton.addTarget(self, action: #selector(prepareTapped), for: .touchUpInside)
+        stack.addArrangedSubview(prepareButton)
+        stack.addArrangedSubview(statusLabel)
+        stack.addArrangedSubview(makeLabel("提示：电脑上可以先下好 whisper-small 模型文件；放进手机 App 的 Application Support/OfflineModels/whisper-small 后会被优先使用。没有本地文件时会自动从 HuggingFace 下载一次。", size: 13, color: .ykMuted))
+        refresh()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refresh()
+    }
+
+    private func refresh() {
+        let status = OfflineModelManager.statusText()
+        whisperLabel.text = "Whisper 识别（small）：" + status.whisper
+        translateLabel.text = "翻译模型（ML Kit）：" + status.translate
+    }
+
+    @objc private func prepareTapped() {
+        view.endEditing(true)
+        prepareButton.isEnabled = false
+        prepareButton.alpha = 0.5
+        statusLabel.text = "正在准备离线模型…"
+        OfflineModelManager.prepareAll(progress: { [weak self] text in
+            DispatchQueue.main.async { self?.statusLabel.text = text }
+        }, completion: { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.prepareButton.isEnabled = true
+                self.prepareButton.alpha = 1
+                if let error = error {
+                    self.statusLabel.text = "准备失败：\(error.localizedDescription)"
+                } else {
+                    self.statusLabel.text = "离线模型已准备好，可以切到「本机离线」并断网使用。"
+                }
+                self.refresh()
+            }
+        })
     }
 }
 

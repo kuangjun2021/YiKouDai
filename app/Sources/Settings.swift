@@ -53,6 +53,8 @@ final class Settings {
         var allowBluetoothMic = false
         // 上传省带宽：8 kHz 代替 16 kHz（服务器入口带宽只有约 25 KB/秒，16k 音频要 32 KB/秒）；默认关
         var upload8k = false
+        // 离线模式：true = 本机识别/翻译/朗读（不连后端）；false = 原来的远端后端
+        var offlineMode = false
 
         init() {}
 
@@ -87,6 +89,7 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .denoiseMode) { denoiseMode = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .allowBluetoothMic) { allowBluetoothMic = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .upload8k) { upload8k = v }
+            if let v = try c.decodeIfPresent(Bool.self, forKey: .offlineMode) { offlineMode = v }
         }
     }
 
