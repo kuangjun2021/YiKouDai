@@ -22,6 +22,8 @@ settings:
     CLANG_ENABLE_MODULES: YES
     CLANG_ENABLE_OBJC_ARC: YES
     CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    OTHER_CFLAGS: "-fcxx-modules"
+    OTHER_CPLUSPLUSFLAGS: "-fcxx-modules"
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
