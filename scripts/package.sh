@@ -88,7 +88,12 @@ chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
 NAME="$OUT/${APP_ID}_${VERSION}_iphoneos-arm64.deb"
 rm -f "$OUT"/*.deb
 # --root-owner-group：包里文件的主人一律写成 root，不沿用构建机的账号
-dpkg-deb --root-owner-group -b "$PKG" "$NAME" >/dev/null
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb --root-owner-group -b "$PKG" "$NAME" >/dev/null
+else
+  # macOS 构建机没装 dpkg 时用 Python 兜底生成同结构的 deb
+  python3 "$ROOT/scripts/make_deb.py" "$PKG" "$NAME" >/dev/null
+fi
 echo "deb：$NAME"
 echo "大小：$(stat -f%z "$NAME") 字节"
 shasum -a 256 "$NAME"
