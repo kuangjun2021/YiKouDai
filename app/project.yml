@@ -22,11 +22,10 @@ settings:
     CLANG_ENABLE_MODULES: YES
     CLANG_ENABLE_OBJC_ARC: YES
     CLANG_CXX_LANGUAGE_STANDARD: "c++17"
-    OTHER_CFLAGS: "-fcxx-modules"
-    OTHER_CPLUSPLUSFLAGS: "-fcxx-modules"
     HEADER_SEARCH_PATHS:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
+      - $(SRCROOT)/Vendor/ort-spm/objectivec/include
     MARKETING_VERSION: "0.5.59"
     CURRENT_PROJECT_VERSION: "86"
 
@@ -38,8 +37,7 @@ packages:
     url: https://github.com/huggingface/swift-transformers.git
     exactVersion: 1.4.0
   onnxruntime:
-    url: https://github.com/mirrorar/onnxruntime-swift-package-manager.git
-    exactVersion: 1.24.2-mirrorar.1
+    path: Vendor/ort-spm
 
 targets:
   YiKouDai:

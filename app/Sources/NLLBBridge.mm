@@ -1,5 +1,5 @@
 #import "NLLBBridge.h"
-@import OnnxRuntimeBindings;
+#import "onnxruntime.h"
 
 #include <float.h>
 #include <string.h>
