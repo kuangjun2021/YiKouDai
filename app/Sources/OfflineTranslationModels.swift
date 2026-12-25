@@ -38,12 +38,25 @@ enum OfflineTranslationModel: String, CaseIterable {
         case .nllb600:
             return "NLLB-200 distilled 600M INT8（encoder/decoder/with_past 三个 onnx）"
         case .nllb1300:
-            return "NLLB-200 distilled 1.3B INT8（模型更大更慢，占内存更多）"
+            return "NLLB-200 distilled 1.3B INT8（模型更大更慢，占内存更多；本机内存不足时不运行）"
         case .qwen15:
-            return "Qwen2.5-1.5B-Instruct Q4_K_M（GGUF，按术语提示翻译）"
+            return "Qwen2.5-1.5B-Instruct Q4_K_M（GGUF，CPU 运行，按术语提示翻译）"
         case .qwen3:
-            return "Qwen2.5-3B-Instruct Q4_K_M（GGUF，质量优先但更占内存）"
+            return "Qwen2.5-3B-Instruct Q4_K_M（GGUF，CPU 运行，质量优先但更占内存）"
         }
+    }
+
+    /// NLLB 1.3B 单是 decoder_with_past 就超过 6GB 机型的内存上限，会直接被系统终止。
+    var isRunnableOnThisDevice: Bool {
+        if self == .nllb1300 {
+            return ProcessInfo.processInfo.physicalMemory >= UInt64(7) * 1024 * 1024 * 1024
+        }
+        return true
+    }
+
+    var memoryWarning: String? {
+        guard !isRunnableOnThisDevice else { return nil }
+        return "本机内存不足（需要 8GB 及以上），请改用 NLLB 600M 或 Qwen2.5"
     }
 }
 
@@ -255,7 +268,14 @@ final class OfflineTranslationService {
                     completion(.failure(error))
                 }
             }
-        case .nllb600, .nllb1300:
+        case .nllb600:
+            NLLBTranslator.shared.translate(text: text, source: source, target: target,
+                                            model: model, completion: completion)
+        case .nllb1300:
+            if let warning = model.memoryWarning {
+                completion(.failure(OfflineError.missingModels(warning)))
+                return
+            }
             NLLBTranslator.shared.translate(text: text, source: source, target: target,
                                             model: model, completion: completion)
         case .qwen15, .qwen3:
@@ -461,13 +481,9 @@ final class QwenTranslator {
         }
         _ = Self.backendReady
         var mparams = llama_model_default_params()
-        mparams.n_gpu_layers = -1
-        var loaded = llama_model_load_from_file(file.path, mparams)
-        if loaded == nil {
-            mparams.n_gpu_layers = 0
-            loaded = llama_model_load_from_file(file.path, mparams)
-        }
-        guard let loadedModelPtr = loaded else {
+        // 这台 iPhone 的 Metal 路径在 llama.cpp b13710 下会直接 abort，统一用 CPU 跑（实测 1.5B/3B 均可稳定运行）。
+        mparams.n_gpu_layers = 0
+        guard let loadedModelPtr = llama_model_load_from_file(file.path, mparams) else {
             throw OfflineError.missingModels("\(wanted.title) 模型加载失败")
         }
         var cparams = llama_context_default_params()

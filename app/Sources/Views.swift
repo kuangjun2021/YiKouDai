@@ -850,10 +850,12 @@ final class HelpController: UIViewController {
 
         stack.addArrangedSubview(section("离线模式（设置 → 翻译引擎）", """
         · 设置首页“翻译引擎”可切“远端在线 / 本机离线”；离线时完全用手机识别、翻译、朗读，不连后端。
-        · 第一次用切离线前，先到 设置 → 离线模型 点“准备 Whisper + ML Kit 模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
+        · 第一次用切离线前，先到 设置 → 离线模型 点“准备 Whisper + ML Kit 基础模型（需联网）”，等 Whisper 和翻译模型都准备好；之后断网也能用。
         · 离线模型页可在 ML Kit / NLLB 600M / NLLB 1.3B / Qwen2.5 1.5B / Qwen2.5 3B 中手动切换；NLLB/Qwen 模型放到 Application Support/OfflineModels/translation/ 对应子目录即可。
+        · NLLB 600M 会分阶段加载模型（省内存，首句略慢）；NLLB 1.3B 需要 8GB 以上内存，6GB 机型会提示内存不足、不会闪退。
         · 离线模式会读取本机缓存的术语库：识别纠错、识别热词、翻译固定术语都会生效；可在离线模型页点“同步术语库”更新缓存。
         · 离线系统音色在 设置 → 朗读 → “离线模式系统音色”里换成手机里装好的中文/英语/马来语语音。
+        · 马来语系统自带标准版 Amira 比较机械；到 iPhone 设置 → 辅助功能 → 朗读内容 → 声音 → 马来语 → Amira 下载“增强”版（约 91MB），App 里会自动多出 Amira（增强）可选。
         · 离线时主页面状态旁会显示“离线”；识别会自动判断中文/英语/马来语，不再固定；外放增强不参与离线朗读。
         """))
 
@@ -1169,7 +1171,7 @@ final class OfflineSettingsController: UIViewController {
     private let termsLabel = makeLabel("", size: 13, color: .ykFg)
     private let syncTermsButton = makeButton("同步术语库（需联网）", size: 15, weight: .medium,
                                              radius: 12, height: 42)
-    private let prepareButton = makeButton("准备 Whisper + ML Kit 模型（需联网）", size: 17, weight: .semibold,
+    private let prepareButton = makeButton("准备 Whisper + ML Kit 基础模型（需联网）", size: 17, weight: .semibold,
                                            color: .ykBg, background: .ykAccent, radius: 14, height: 50)
 
     override func viewDidLoad() {
@@ -1211,12 +1213,25 @@ final class OfflineSettingsController: UIViewController {
 
     private func refresh() {
         let status = OfflineModelManager.statusText()
-        whisperLabel.text = "Whisper 识别（small）：" + status.whisper
-        translateLabel.text = "ML Kit 翻译模型：" + status.translate
-        buildModelRows()
         let selected = OfflineTranslationService.shared.selectedModel
+        whisperLabel.text = "Whisper 识别（small）：" + status.whisper
+        if selected == .mlkit {
+            translateLabel.text = "ML Kit 翻译模型：" + status.translate
+        } else {
+            let installed = OfflinePaths.translationModelInstalled(selected) ? "已安装" : "未找到模型文件"
+            var text = "当前翻译模型：\(selected.title)（\(installed)）"
+            if let warning = selected.memoryWarning {
+                text += "\n\(warning)"
+            }
+            translateLabel.text = text
+        }
+        buildModelRows()
         let installed = OfflinePaths.translationModelInstalled(selected) ? "已安装" : "未找到模型文件"
-        modelHint.text = "当前：\(selected.title)（\(installed)）\n\(selected.detail)\n路径：\(OfflinePaths.translationLocationDescription(selected))"
+        var hint = "当前：\(selected.title)（\(installed)）\n\(selected.detail)\n路径：\(OfflinePaths.translationLocationDescription(selected))"
+        if let warning = selected.memoryWarning {
+            hint += "\n\(warning)"
+        }
+        modelHint.text = hint
         let term = OfflineTerms.shared.summary()
         termsLabel.text = term.synced
             ? "术语缓存：纠错 \(term.terms) 条 / 翻译术语 \(term.context) 条 / 热词 \(term.hotwords) 条"
@@ -1229,7 +1244,14 @@ final class OfflineSettingsController: UIViewController {
         for model in OfflineTranslationModel.allCases {
             let installed = OfflinePaths.translationModelInstalled(model)
             let mark = model == selected ? "✓ " : ""
-            let state = installed ? "已安装" : "未安装"
+            let state: String
+            if !installed {
+                state = "未安装"
+            } else if !model.isRunnableOnThisDevice {
+                state = "已安装 · 本机内存不足"
+            } else {
+                state = "已安装"
+            }
             let button = makeButton("\(mark)\(model.title)  ·  \(state)", size: 14, weight: .semibold,
                                     color: model == selected ? .ykBg : .ykFg,
                                     background: model == selected ? .ykAccent : .ykCard,
@@ -1245,9 +1267,13 @@ final class OfflineSettingsController: UIViewController {
         Settings.shared.model.offlineTranslationModel = model.rawValue
         Settings.shared.save()
         OfflineTranslationService.shared.modelChanged()
-        statusLabel.text = OfflinePaths.translationModelInstalled(model)
-            ? "已切换到 \(model.title)"
-            : "已选 \(model.title)，但还没找到模型文件"
+        if !OfflinePaths.translationModelInstalled(model) {
+            statusLabel.text = "已选 \(model.title)，但还没找到模型文件"
+        } else if let warning = model.memoryWarning {
+            statusLabel.text = "已选 \(model.title)，但\(warning)"
+        } else {
+            statusLabel.text = "已切换到 \(model.title)"
+        }
         refresh()
     }
 
@@ -2513,7 +2539,7 @@ final class SpeechController: UIViewController {
         offlineVoiceStack.spacing = 8
         stack.addArrangedSubview(offlineVoiceStack)
         offlineVoiceHint.numberOfLines = 0
-        offlineVoiceHint.text = "离线模式用手机系统语音；点一行选择已安装的音色，没有选就用系统默认。"
+        offlineVoiceHint.text = "离线模式用手机系统语音；点一行选择已安装的音色，没有选就用系统默认。\n马来语想要更自然：到 iPhone 设置 → 辅助功能 → 朗读内容 → 声音 → 马来语 → Amira 下载“增强”版（约 91MB），下载完回到这里就能选到 Amira（增强）。"
         stack.addArrangedSubview(offlineVoiceHint)
         buildOfflineVoiceRows()
 

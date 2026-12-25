@@ -26,8 +26,8 @@ settings:
       - $(SRCROOT)/Sources/RNNoise/include
       - $(SRCROOT)/Sources/RNNoise/src
       - $(SRCROOT)/Vendor/ort-spm/objectivec/include
-    MARKETING_VERSION: "0.5.60"
-    CURRENT_PROJECT_VERSION: "87"
+    MARKETING_VERSION: "0.5.61"
+    CURRENT_PROJECT_VERSION: "88"
 
 packages:
   argmax-oss-swift:
