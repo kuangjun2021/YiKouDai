@@ -609,10 +609,14 @@ enum OfflineVoiceCatalog {
             return (voice, false)
         }
         let missing = !identifier.isEmpty
+        // 没指定就用该语言已装好的最好音色（增强/优质优先），这样下载了增强版 Amira 后系统默认也直接变好听
+        if let voice = voices(for: lang).first {
+            return (voice, missing)
+        }
         if let voice = AVSpeechSynthesisVoice(language: code) {
             return (voice, missing)
         }
-        return (voices(for: lang).first, missing)
+        return (nil, missing)
     }
 }
 
