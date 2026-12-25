@@ -36,6 +36,9 @@ jobs:
           s = s.replace('IOS_MIN_OS_VERSION=16.4', 'IOS_MIN_OS_VERSION=16.0')
           s = s.replace('GGML_BLAS_DEFAULT=ON', 'GGML_BLAS_DEFAULT=OFF')
           s = s.replace('-DGGML_BLAS_DEFAULT=${GGML_BLAS_DEFAULT}', '-DGGML_BLAS_DEFAULT=${GGML_BLAS_DEFAULT}\n    -DGGML_BLAS=OFF')
+          blas_lib = '        "${base_dir}/${build_dir}/ggml/src/ggml-blas/${release_dir}/libggml-blas.a"\n'
+          assert blas_lib in s, 'libggml-blas line not found in build-xcframework.sh'
+          s = s.replace(blas_lib, '')
           open(p, 'w').write(s)
           PY
           ./build-xcframework.sh ios-device
