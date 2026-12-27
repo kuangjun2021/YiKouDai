@@ -28,7 +28,7 @@ settings:
       - $(SRCROOT)/Vendor/ort-spm/objectivec/include
       - $(SRCROOT)/Vendor/SherpaOnnxC.xcframework/ios-arm64/SherpaOnnxC.framework/Headers
     MARKETING_VERSION: "0.5.68"
-    CURRENT_PROJECT_VERSION: "95"
+    CURRENT_PROJECT_VERSION: "96"
 
 packages:
   argmax-oss-swift:
