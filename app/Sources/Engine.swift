@@ -387,6 +387,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - 按键
 
+    /// 听完再按一下后等多久结束（同一次等待也用来区分双击取消），可在 设置 → 识别微调 里调
+    private var keyStopDelay: TimeInterval {
+        Double(max(150, min(800, Settings.shared.model.manualKeyStopDelayMs))) / 1000.0
+    }
+
     func keyPressed(_ key: Key) {
         // 自动模式页在前台：手动引擎完全让位，键给自动模式
         if suspendedForAuto {
@@ -405,8 +410,8 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         // 朗读中按任意键：先停朗读
         if state == .speaking { stopSpeaking(); return }
 
-        // 0.35 秒内连按两下：取消
-        if let last = lastPress[key], now - last < 0.35 {
+        // 按键结束等待时间内连按两下：取消
+        if let last = lastPress[key], now - last < keyStopDelay {
             lastPress[key] = 0
             pendingWork?.cancel()
             doublePressed(key)
@@ -421,7 +426,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         case .idle, .transcribing, .translating:
             singlePressed(key)
         default:
-            // 正在听：等 0.35 秒，分清“说完了”和“取消”
+            // 正在听：等一小会儿，分清“说完了”和“取消”
             scheduleSingle(key)
         }
     }
@@ -430,7 +435,7 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         pendingWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.singlePressed(key) }
         pendingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + keyStopDelay, execute: work)
     }
 
     private func singlePressed(_ key: Key) {
@@ -492,8 +497,17 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             self.log(auto ? "自动接着听对方" : (who == .me ? "开始听我说" : "开始听对方说"))
             if needAnnounce { announce() }
             let tone: SoundBoard.Tone = who == .me ? .startMe : .startThem
-            // 电脑版同款：提示音照放，但播放期间采集到的声音换成静音，不让“嘀”声进识别音频
-            Capture.shared.gateCue(seconds: SoundBoard.shared.duration(of: tone))
+            // 电脑版同款：提示音照放，但播放期间采集到的声音换成静音，不让“嘀”声进识别音频。
+            // 离线手动保持 0.15 秒不变；在线手动用 设置 → 识别微调 里的值（默认 10 毫秒），
+            // 避免提示音刚结束就开口时把第一个字抹掉。
+            let cueTail: TimeInterval
+            if Settings.shared.model.offlineMode {
+                cueTail = 0.15
+            } else {
+                let ms = max(0, min(300, Settings.shared.model.remoteCueTailMs))
+                cueTail = Double(ms) / 1000.0
+            }
+            Capture.shared.gateCue(seconds: SoundBoard.shared.duration(of: tone), extraTail: cueTail)
             SoundBoard.shared.play(tone)
         }
         if usesBluetoothMic {
@@ -526,9 +540,11 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
         }
         let session = AsrSession()
         asr = session
-        // 电脑版同款：手动一轮在 start 后先补 350 毫秒纯静音，再送真实麦克风声音。
-        // 后端录音器按块判断起录/预卷，没有干净的静音前导会吃掉开头几个字
-        session.sendSilence(seconds: 0.35)
+        // 电脑版同款：手动一轮在 start 后先补一段纯静音，再送真实麦克风声音。
+        // 后端录音器按块判断起录/预卷，没有干净的静音前导会吃掉开头几个字；
+        // 毫秒数在 设置 → 识别微调 里可调（默认 350 毫秒）。
+        let leadMs = max(0, min(2000, Settings.shared.model.remoteLeadSilenceMs))
+        session.sendSilence(seconds: Double(leadMs) / 1000.0)
         do {
             // 先开麦（Capture.start 几条语句内把麦克风点着），再去连识别服务；
             // 连接期间录到的包会排在 AsrSession 的发送队列里，连上后按顺序补发
@@ -571,8 +587,10 @@ final class Engine: NSObject, AVAudioPlayerDelegate {
             abort(tone: .cancelled)
             return
         }
-        // 电脑版同款：stop 前补 1.35 秒尾静音，让后端录音器把最后几个字完整收尾
-        session.sendSilence(seconds: 1.35)
+        // 电脑版同款：stop 前补尾静音，让后端录音器把最后几个字完整收尾；
+        // 毫秒数在 设置 → 识别微调 里可调（默认 1350 毫秒）。
+        let tailMs = max(0, min(5000, Settings.shared.model.remoteTailSilenceMs))
+        session.sendSilence(seconds: Double(tailMs) / 1000.0)
         setState(.transcribing)
         SoundBoard.shared.play(.received)
         session.finish()

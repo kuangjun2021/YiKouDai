@@ -199,9 +199,13 @@ final class OfflineVAD {
     private let preRollLimit = 4800      // 0.3s 预卷，避免吃开头
     private let minSegment = 6400        // 0.4s
     private let maxSegment = 16000 * 25  // 单段最长 25 秒（Whisper 单窗 30 秒）
-    private let startFloor: Float = 0.012
 
-    /// 句尾静音判定时长：设置里可调 0.3 / 0.5 / 0.9 / 1.5 / 2.0 秒，默认 0.9 秒
+    /// 开口音量门槛：设置 → 识别微调 可改（默认 0.012，范围 0.003~0.100）
+    private var startFloor: Float {
+        Float(max(0.003, min(0.100, Settings.shared.model.offlineAutoStartFloor)))
+    }
+
+    /// 句尾静音判定时长：设置 → 识别微调 / 自动模式 按毫秒输入（默认 900 毫秒，范围 300~3000）
     private var endSilence: Int {
         let seconds = max(0.3, min(3.0, Settings.shared.model.offlineAutoEndSilence))
         return Int(seconds * sampleRate)
@@ -288,10 +292,11 @@ final class OfflineVAD {
     }
 
     private func trimTrailingSilence(_ input: [Float]) -> [Float] {
-        // 不要把所有尾静音都裁掉：流式中文模型需要一点尾部静音把最后几个字冲出来，
-        // 至少保留 0.5 秒尾静音（此前全部裁掉导致自动模式每句末尾丢 1~2 个字）。
+        // 不要把所有尾静音都裁掉：流式中文模型需要一点尾部静音把最后几个字冲出来。
+        // 至少保留的尾静音可在 设置 → 识别微调 里调（默认 500 毫秒）。
         let keepFloor = Int(0.3 * sampleRate)
-        let keepTail = Int(0.5 * sampleRate)
+        let keepTailMs = max(0, min(1500, Settings.shared.model.offlineAutoKeepTailMs))
+        let keepTail = Int(Double(keepTailMs) / 1000.0 * sampleRate)
         let maxTrim = max(0, endSilence - keepTail)
         let trim = min(maxTrim, max(0, input.count - keepFloor))
         if trim <= 0 { return input }

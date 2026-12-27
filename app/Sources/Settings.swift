@@ -61,10 +61,27 @@ final class Settings {
         var offlineVoiceZh = ""
         var offlineVoiceEn = ""
         var offlineVoiceMs = ""
-        // 离线自动模式句尾静音判定时长（秒）：0.3 / 0.5 / 0.9 / 1.5 / 2.0
+        // 离线自动模式句尾静音判定时长（秒），设置页按毫秒输入；默认 900 毫秒
         var offlineAutoEndSilence: Double = 0.9
         // 离线自动模式是否自动朗读译文（关=只上屏）
         var offlineAutoSpeak = true
+        // ===== 识别微调（设置 → 识别微调）=====
+        // 在线手动（远程）可调参数，离线模式不受下面 6 项影响
+        // 提示音后静音尾巴（毫秒）：默认 10，调大盖提示音回声，调小防吞第一字
+        var remoteCueTailMs: Int = 10
+        // 开录前补给后端的静音（毫秒）：默认 350
+        var remoteLeadSilenceMs: Int = 350
+        // 按停后补给后端的尾静音（毫秒）：默认 1350
+        var remoteTailSilenceMs: Int = 1350
+        // 后端静音断句阈值 postSpeechSilenceDuration（毫秒）：默认 1200
+        var remotePostSpeechSilenceMs: Int = 1200
+        // 收尾排空后再等多久发 stop（毫秒）：默认 150
+        var remoteStopSettleMs: Int = 150
+        // 听完按键后等多久结束（同时作为双击取消窗口，毫秒）：默认 350
+        var manualKeyStopDelayMs: Int = 350
+        // 离线自动本机 VAD：开口音量门槛（默认 0.012）与句尾至少保留静音（毫秒，默认 500）
+        var offlineAutoStartFloor: Double = 0.012
+        var offlineAutoKeepTailMs: Int = 500
 
         init() {}
 
@@ -106,6 +123,14 @@ final class Settings {
             if let v = try c.decodeIfPresent(String.self, forKey: .offlineVoiceMs) { offlineVoiceMs = v }
             if let v = try c.decodeIfPresent(Double.self, forKey: .offlineAutoEndSilence) { offlineAutoEndSilence = v }
             if let v = try c.decodeIfPresent(Bool.self, forKey: .offlineAutoSpeak) { offlineAutoSpeak = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .remoteCueTailMs) { remoteCueTailMs = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .remoteLeadSilenceMs) { remoteLeadSilenceMs = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .remoteTailSilenceMs) { remoteTailSilenceMs = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .remotePostSpeechSilenceMs) { remotePostSpeechSilenceMs = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .remoteStopSettleMs) { remoteStopSettleMs = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .manualKeyStopDelayMs) { manualKeyStopDelayMs = v }
+            if let v = try c.decodeIfPresent(Double.self, forKey: .offlineAutoStartFloor) { offlineAutoStartFloor = v }
+            if let v = try c.decodeIfPresent(Int.self, forKey: .offlineAutoKeepTailMs) { offlineAutoKeepTailMs = v }
         }
     }
 

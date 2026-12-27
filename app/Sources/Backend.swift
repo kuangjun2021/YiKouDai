@@ -189,7 +189,8 @@ final class AsrSession {
     private func scheduleStopAfterSettle() {
         guard !stopSent, !stopScheduled else { return }
         stopScheduled = true
-        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        let settleMs = max(0, min(1000, Settings.shared.model.remoteStopSettleMs))
+        queue.asyncAfter(deadline: .now() + Double(settleMs) / 1000.0) { [weak self] in
             guard let self = self, !self.finished, self.stopping, !self.stopSent else { return }
             guard self.outgoing.isEmpty else {
                 self.stopScheduled = false
@@ -267,9 +268,11 @@ final class AsrSession {
             if continuous {
                 sendRaw(.string(#"{"type":"start"}"#))
             } else {
-                // 手动模式一句一次会话：和电脑版一致，静音 1.2 秒算这一段说完；
+                // 手动模式一句一次会话：默认静音 1.2 秒算这一段说完（可在 设置 → 识别微调 里改）；
                 // 长句被切多段时由收尾握手（每段 final 后再发 stop、turn_end 结束）把多段收齐
-                sendRaw(.string(#"{"type":"start","postSpeechSilenceDuration":1.2}"#))
+                let psMs = max(300, min(5000, Settings.shared.model.remotePostSpeechSilenceMs))
+                sendRaw(.string(Self.json(["type": "start",
+                                           "postSpeechSilenceDuration": Double(psMs) / 1000.0])))
             }
             startDrain()
             if continuous {

@@ -1142,6 +1142,9 @@ final class SettingsHomeController: UIViewController {
         stack.addArrangedSubview(makeNavRow("朗读", "播报语言（马来语/英语）、语速、音色、试听") { [weak self] in
             self?.navigationController?.pushViewController(SpeechController(), animated: true)
         })
+        stack.addArrangedSubview(makeNavRow("识别微调", "提示音静音尾巴、补静音、断句静音、离线 VAD 参数，手机直接改数字") { [weak self] in
+            self?.navigationController?.pushViewController(TuningController(), animated: true)
+        })
 
         stack.addArrangedSubview(header("界面"))
         stack.addArrangedSubview(makeNavRow("显示", "字号、文字颜色，带实时预览") { [weak self] in
@@ -3111,5 +3114,170 @@ final class DiagnosticsController: UIViewController {
                 }
             }
         }
+    }
+}
+
+// MARK: - 识别微调（手机直接改数字，不用重新编译）
+
+final class TuningController: UIViewController {
+    private var form: UIStackView!
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "识别微调"
+        view.backgroundColor = .ykBg
+        form = makeForm(in: view)
+        build()
+    }
+
+    private func build() {
+        form.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        form.addArrangedSubview(makeLabel("这里只调识别时间和离线自动 VAD；默认值就是原来的值，不改不会有任何变化。改完保存后下一句立即生效，在线和离线参数互不影响。", size: 14, color: .ykMuted))
+
+        form.addArrangedSubview(makeLabel("在线手动（远程）", size: 15, color: .ykFg, weight: .semibold))
+
+        addMsRow("提示音后静音尾巴", range: 0...300,
+                 get: { Settings.shared.model.remoteCueTailMs },
+                 set: { Settings.shared.model.remoteCueTailMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 10 毫秒。调大更能盖住提示音回声，调小避免提示音刚结束就开口时吞掉第一个字；只影响在线手动。", size: 13, color: .ykMuted))
+
+        addMsRow("开头补静音", range: 0...2000,
+                 get: { Settings.shared.model.remoteLeadSilenceMs },
+                 set: { Settings.shared.model.remoteLeadSilenceMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 350 毫秒。每句开录前先送给后端的静音；还觉得开头被吞可以试着加大。", size: 13, color: .ykMuted))
+
+        addMsRow("结尾补静音", range: 0...5000,
+                 get: { Settings.shared.model.remoteTailSilenceMs },
+                 set: { Settings.shared.model.remoteTailSilenceMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 1350 毫秒。说完按停后补的尾静音；如果最后几个字还丢，可以试着加大。", size: 13, color: .ykMuted))
+
+        addMsRow("静音切段阈值", range: 300...5000,
+                 get: { Settings.shared.model.remotePostSpeechSilenceMs },
+                 set: { Settings.shared.model.remotePostSpeechSilenceMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 1200 毫秒。后端停顿多久算这一小段说完；长句停顿多、容易被切碎时可以加大。", size: 13, color: .ykMuted))
+
+        addMsRow("收尾等待", range: 0...1000,
+                 get: { Settings.shared.model.remoteStopSettleMs },
+                 set: { Settings.shared.model.remoteStopSettleMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 150 毫秒。积压音频发完后等多久再发 stop；尾字还丢可加大，想更快可减小。", size: 13, color: .ykMuted))
+
+        addMsRow("按键结束等待", range: 150...800,
+                 get: { Settings.shared.model.manualKeyStopDelayMs },
+                 set: { Settings.shared.model.manualKeyStopDelayMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 350 毫秒。听完再按一下后等多久结束（也用来区分双击取消）；嫌慢可调小，容易误取消可调大。", size: 13, color: .ykMuted))
+
+        form.addArrangedSubview(makeLabel("离线自动（本机 VAD）", size: 15, color: .ykFg, weight: .semibold))
+
+        addMsRow("句尾静音判定", range: 300...3000,
+                 get: { Int((Settings.shared.model.offlineAutoEndSilence * 1000).rounded()) },
+                 set: { Settings.shared.model.offlineAutoEndSilence = Double($0) / 1000.0 })
+        form.addArrangedSubview(makeLabel("默认 900 毫秒。离线自动模式说话停顿超过这个时间才断句；太长反应慢，太短容易把一句切碎。", size: 13, color: .ykMuted))
+
+        addDecimalRow("说话门槛", range: 0.003...0.100,
+                      get: { Settings.shared.model.offlineAutoStartFloor },
+                      set: { Settings.shared.model.offlineAutoStartFloor = $0 })
+        form.addArrangedSubview(makeLabel("默认 0.012。VAD 判定开始说话的音量门槛；车间嘈杂容易乱断可加大，声音小可减小。", size: 13, color: .ykMuted))
+
+        addMsRow("句尾保留静音", range: 0...1500,
+                 get: { Settings.shared.model.offlineAutoKeepTailMs },
+                 set: { Settings.shared.model.offlineAutoKeepTailMs = $0 })
+        form.addArrangedSubview(makeLabel("默认 500 毫秒。裁尾时至少留下的静音；中文流式模型靠它把最后几个字冲出来，还有尾字丢可加大。", size: 13, color: .ykMuted))
+
+        let reset = makeButton("恢复识别微调默认值", size: 16, weight: .medium, radius: 12, height: 44)
+        reset.addAction(UIAction { [weak self] _ in self?.confirmReset() }, for: .touchUpInside)
+        form.addArrangedSubview(reset)
+    }
+
+    private func addMsRow(_ title: String, range: ClosedRange<Int>,
+                          get: @escaping () -> Int, set: @escaping (Int) -> Void) {
+        let button = makeButton("\(get()) 毫秒", size: 15, weight: .medium, radius: 11, height: 36)
+        button.contentHorizontalAlignment = .trailing
+        button.addAction(UIAction { [weak self, weak button] _ in
+            self?.promptInt(title: title, current: get(), range: range) { value in
+                set(value)
+                Settings.shared.save()
+                button?.setTitle("\(value) 毫秒", for: .normal)
+                Engine.shared.note("识别微调 \(title)：\(value) 毫秒")
+            }
+        }, for: .touchUpInside)
+        form.addArrangedSubview(makeRow(title, button))
+    }
+
+    private func addDecimalRow(_ title: String, range: ClosedRange<Double>,
+                               get: @escaping () -> Double, set: @escaping (Double) -> Void) {
+        let button = makeButton(String(format: "%.3f", get()), size: 15, weight: .medium, radius: 11, height: 36)
+        button.contentHorizontalAlignment = .trailing
+        button.addAction(UIAction { [weak self, weak button] _ in
+            self?.promptDouble(title: title, current: get(), range: range) { value in
+                set(value)
+                Settings.shared.save()
+                button?.setTitle(String(format: "%.3f", value), for: .normal)
+                Engine.shared.note(String(format: "识别微调 %@：%.3f", title, value))
+            }
+        }, for: .touchUpInside)
+        form.addArrangedSubview(makeRow(title, button))
+    }
+
+    private func promptInt(title: String, current: Int, range: ClosedRange<Int>,
+                           save: @escaping (Int) -> Void) {
+        let alert = UIAlertController(title: title,
+                                      message: "可填 \(range.lowerBound)~\(range.upperBound) 毫秒；超出范围会按上下限保存。",
+                                      preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = "\(current)"
+            field.keyboardType = .numberPad
+            field.textAlignment = .right
+            field.textColor = .label
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak alert] _ in
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let raw = Int(text) else { return }
+            save(max(range.lowerBound, min(range.upperBound, raw)))
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptDouble(title: String, current: Double, range: ClosedRange<Double>,
+                              save: @escaping (Double) -> Void) {
+        let alert = UIAlertController(title: title,
+                                      message: String(format: "可填 %.3f~%.3f；超出范围会按上下限保存。", range.lowerBound, range.upperBound),
+                                      preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = String(format: "%.3f", current)
+            field.keyboardType = .decimalPad
+            field.textAlignment = .right
+            field.textColor = .label
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak alert] _ in
+            let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: ",", with: ".")
+            guard let raw = Double(text), raw.isFinite else { return }
+            save(max(range.lowerBound, min(range.upperBound, raw)))
+        })
+        present(alert, animated: true)
+    }
+
+    private func confirmReset() {
+        let alert = UIAlertController(title: "恢复识别微调默认值",
+                                      message: "在线手动和离线自动的所有微调项都会恢复成默认值。",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "恢复", style: .destructive) { [weak self] _ in
+            Settings.shared.model.remoteCueTailMs = 10
+            Settings.shared.model.remoteLeadSilenceMs = 350
+            Settings.shared.model.remoteTailSilenceMs = 1350
+            Settings.shared.model.remotePostSpeechSilenceMs = 1200
+            Settings.shared.model.remoteStopSettleMs = 150
+            Settings.shared.model.manualKeyStopDelayMs = 350
+            Settings.shared.model.offlineAutoEndSilence = 0.9
+            Settings.shared.model.offlineAutoStartFloor = 0.012
+            Settings.shared.model.offlineAutoKeepTailMs = 500
+            Settings.shared.save()
+            Engine.shared.note("识别微调已恢复默认值")
+            self?.build()
+        })
+        present(alert, animated: true)
     }
 }

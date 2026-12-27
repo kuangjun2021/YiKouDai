@@ -423,7 +423,7 @@ final class AutoController: UIViewController {
 
 final class AutoSettingsController: UIViewController {
     private let routeStack = UIStackView()
-    private let endSilenceButton = makeButton("0.9 秒", size: 15, weight: .medium, radius: 11, height: 36)
+    private let endSilenceButton = makeButton("900 毫秒", size: 15, weight: .medium, radius: 11, height: 36)
     private let autoSpeakSwitch = UISwitch()
     private let prewarmButton = makeButton("预热离线模型（Tiny + 中文 + 翻译）", size: 16, weight: .medium,
                                             radius: 12, height: 44)
@@ -447,7 +447,7 @@ final class AutoSettingsController: UIViewController {
         endSilenceButton.contentHorizontalAlignment = .trailing
         endSilenceButton.addTarget(self, action: #selector(endSilenceTapped), for: .touchUpInside)
         stack.addArrangedSubview(makeRow("句尾静音多久算说完", endSilenceButton))
-        stack.addArrangedSubview(makeLabel("离线自动模式说话停顿超过这个时间才断句。太长反应慢，太短容易把一句话切碎；默认 0.9 秒，建议有停顿时用 1.5 或 2.0 秒。", size: 13, color: .ykMuted))
+        stack.addArrangedSubview(makeLabel("离线自动模式说话停顿超过这个时间才断句。太长反应慢，太短容易把一句话切碎；默认 900 毫秒，可填 300~3000 毫秒（例如有停顿可填 1500 或 2000）。", size: 13, color: .ykMuted))
 
         autoSpeakSwitch.addAction(UIAction { [weak self] _ in
             Settings.shared.model.offlineAutoSpeak = self?.autoSpeakSwitch.isOn ?? true
@@ -482,34 +482,34 @@ final class AutoSettingsController: UIViewController {
             }, for: .touchUpInside)
             routeStack.addArrangedSubview(button)
         }
-        let seconds = Settings.shared.model.offlineAutoEndSilence
-        endSilenceButton.setTitle(String(format: "%.1f 秒", seconds), for: .normal)
+        let ms = Int((Settings.shared.model.offlineAutoEndSilence * 1000).rounded())
+        endSilenceButton.setTitle("\(ms) 毫秒", for: .normal)
         autoSpeakSwitch.isOn = Settings.shared.model.offlineAutoSpeak
     }
 
     @objc private func endSilenceTapped() {
-        let sheet = UIAlertController(title: "离线自动断句等待", message: "说话停顿超过这个时间才认为一句结束", preferredStyle: .actionSheet)
-        let options: [(String, Double)] = [
-            ("0.3 秒（很灵敏，容易切句）", 0.3),
-            ("0.5 秒（较短）", 0.5),
-            ("0.9 秒（默认）", 0.9),
-            ("1.5 秒（适合有停顿）", 1.5),
-            ("2.0 秒（很耐心）", 2.0),
-        ]
-        for (title, value) in options {
-            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-                Settings.shared.model.offlineAutoEndSilence = value
-                Settings.shared.save()
-                Engine.shared.note(String(format: "离线自动断句等待：%.1f 秒", value))
-                self?.refresh()
-            })
+        let currentMs = Int((Settings.shared.model.offlineAutoEndSilence * 1000).rounded())
+        let alert = UIAlertController(title: "离线自动断句等待（毫秒）",
+                                      message: "说话停顿超过这个时间才认为一句结束。可填 300~3000 毫秒；太长反应慢，太短容易把一句切碎；默认 900。",
+                                      preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = "\(currentMs)"
+            field.placeholder = "900"
+            field.keyboardType = .numberPad
+            field.textAlignment = .right
+            field.textColor = .label
         }
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = endSilenceButton
-            pop.sourceRect = endSilenceButton.bounds
-        }
-        present(sheet, animated: true)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let value = Int(text) else { return }
+            let clamped = max(300, min(3000, value))
+            Settings.shared.model.offlineAutoEndSilence = Double(clamped) / 1000.0
+            Settings.shared.save()
+            Engine.shared.note("离线自动断句等待：\(clamped) 毫秒")
+            self?.refresh()
+        })
+        present(alert, animated: true)
     }
 
     @objc private func prewarmTapped() {
