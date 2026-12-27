@@ -46,6 +46,11 @@ final class AsrSession {
     private var segments: [(text: String, language: String, probability: Double)] = []
     private var serverState = ""
     private var pendingFinish = false
+    // 手动收尾：先把队列里的音频按节奏送完，再留一点时间发 stop；不能把积压和 stop 一把冲给后端
+    private var stopSent = false
+    private var stopScheduled = false
+    private var stopDrainTick = 0
+    private var stopSlowDrain = false
     // 自动模式用：一条流连续收多段 final，不每句 stop/重连
     private var continuous = false
     private var onReady: (() -> Void)?
@@ -128,8 +133,9 @@ final class AsrSession {
             // 正在切段（stop → final → start）时也照收：先攒着，等 start 发出去以后按顺序补发。
             // 以前是直接丢，后端出字慢的时候下一句的开头就被掐掉了
             s.outgoing.append(packet)
-            // 最多攒 15 秒（100 毫秒一包，150 包），再多的丢掉最旧的，别让延迟越滚越大
-            if s.outgoing.count > 150 { s.outgoing.removeFirst(s.outgoing.count - 150) }
+            // 最多攒 30 秒（100 毫秒一包，300 包），再多的丢掉最旧的。
+            // 锁屏/后台第一次建 ASR 连接偶尔要好几秒，15 秒上限会把长句开头挤掉；后端单会话上限也是 30 秒。
+            if s.outgoing.count > 300 { s.outgoing.removeFirst(s.outgoing.count - 300) }
         }
     }
 
@@ -140,23 +146,65 @@ final class AsrSession {
         }
     }
 
-    /// 说完了：把攒着的音频发完，再发 stop；已经切好段就直接交卷
+    /// 说完了：不把积压音频和 stop 一把甩给后端，交给 drain 定时器按节奏排空后再发 stop
     func finish() {
         onQueue { s in
             guard !s.stopping else { return }
             s.stopping = true
-            s.drainTimer?.cancel()
             guard s.ready else {
-                // 还在连接/等 ready：记下来，ready 以后补发
+                // 还在连接/等 ready：记下来，ready 以后按节奏补发再 stop
                 s.pendingFinish = true
                 return
             }
-            s.flushAndStop()
+            s.beginStopAfterDrain()
         }
     }
 
-    private func flushAndStop() {
+    /// 进入收尾排空：drainTimer 已经在跑（ready 时启动），这里只设置节奏和标志。
+    /// 正常情况下尾部只有十来个 100ms 静音包，按原来的 20ms/包发完再等 150ms 发 stop；
+    /// 后台建连慢时可能积压几十个包，改成 40ms/包，避免后端 audio_queue（约 4 秒）溢出丢音频。
+    private func beginStopAfterDrain() {
+        guard !stopSent else { return }
+        stopDrainTick = 0
+        stopScheduled = false
+        stopSlowDrain = outgoing.count > 25
+        if outgoing.isEmpty { scheduleStopAfterSettle() }
+    }
+
+    private func drainWhileStopping() {
+        guard !stopSent else { return }
+        if !outgoing.isEmpty {
+            // 如果点击结束后又晚到了包，先取消之前的 settle 计划，继续排空
+            stopScheduled = false
+            stopDrainTick += 1
+            let intervalTicks = stopSlowDrain ? 2 : 1
+            if stopDrainTick % intervalTicks == 0 {
+                sendRaw(.data(outgoing.removeFirst()))
+            }
+            return
+        }
+        scheduleStopAfterSettle()
+    }
+
+    private func scheduleStopAfterSettle() {
+        guard !stopSent, !stopScheduled else { return }
+        stopScheduled = true
+        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self, !self.finished, self.stopping, !self.stopSent else { return }
+            guard self.outgoing.isEmpty else {
+                self.stopScheduled = false
+                return
+            }
+            self.sendStop()
+        }
+    }
+
+    private func sendStop() {
+        guard !stopSent, !finished else { return }
+        stopSent = true
+        stopScheduled = false
         drainTimer?.cancel()
+        // 理论上 outgoing 已空；若还有零头也一并按顺序送完再 stop
         while !outgoing.isEmpty { sendRaw(.data(outgoing.removeFirst())) }
         sendRaw(.string(#"{"type":"stop"}"#))
         // 后端：还有录音就回 final，什么都没有就回 turn_end。等它回话为准，最多 6 秒
@@ -228,7 +276,10 @@ final class AsrSession {
                 startPing()
                 onReady?()
             }
-            if pendingFinish { flushAndStop() }
+            if pendingFinish {
+                pendingFinish = false
+                beginStopAfterDrain()
+            }
         case "status":
             serverState = obj["state"] as? String ?? ""
         case "final":
@@ -248,10 +299,12 @@ final class AsrSession {
             }
             if stopping {
                 // 一轮里后端可能切出多段（停顿、超过 20 秒被强制切段，或收尾时还有排队中的录音）：
-                // 收到一段后再发一次 stop；后端确认没有待转录内容时会回 turn_end，那时才算真正结束。
-                // 以前收到第一个 final 就交卷并关连接，后面的段会整段丢掉
-                sendRaw(.string(#"{"type":"stop"}"#))
-                arm(6.0, "识别") { $0.complete() }
+                // 已经发过第一记 stop 时，每收到一段再补一记 stop；后端确认没有待转录内容时会回
+                // turn_end，那时才算真正结束。如果还在排空积压音频（stop 尚未发出），不能提前发 stop。
+                if stopSent {
+                    sendRaw(.string(#"{"type":"stop"}"#))
+                    arm(6.0, "识别") { $0.complete() }
+                }
             }
         case "warning":
             if continuous {
@@ -284,12 +337,16 @@ final class AsrSession {
         }
     }
 
-    /// 每 20 毫秒发一次。攒得多就一次发 5 包追上去，平时一包一包地发
+    /// 每 20 毫秒发一次。说话中攒得多就一次发 5 包追上去；收尾（stopping）时改为按节奏排空
     private func startDrain() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.02, repeating: 0.02, leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
-            guard let self = self, self.ready, !self.finished, !self.stopping else { return }
+            guard let self = self, self.ready, !self.finished else { return }
+            if self.stopping {
+                self.drainWhileStopping()
+                return
+            }
             let burst = self.outgoing.count > 25 ? 5 : 1
             for _ in 0..<burst {
                 guard !self.outgoing.isEmpty else { break }

@@ -454,14 +454,14 @@ final class Capture {
     }
 
     /// 开始提示音播放前调用：从现在起（算上当前输出延迟）到提示音放完，采集到的采样换成同样长的静音。
-    /// 和电脑版一样：提示音照常给耳朵听，但不能混进送到后端的识别音频里
-    func gateCue(seconds: TimeInterval) {
+    /// 和电脑版一样：提示音照常给耳朵听，但不能混进送到后端的识别音频里。
+    /// 手动模式默认只多留 0.01 秒，避免提示音刚完就开口时把第一个字抹掉；
+    /// 离线自动模式传 extraTail: 0.15，盖住外放回声，防止 Tiny 把提示音识别成 [BEEP]/[发出哔声]。
+    func gateCue(seconds: TimeInterval, extraTail: TimeInterval = 0.01) {
         let latency = max(0, min(0.3, AVAudioSession.sharedInstance().outputLatency))
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
         cueStart = now + latency
-        // 多留 0.15 秒衰减尾巴：提示音经扬声器外放再被麦克风录到会有声学/缓冲延迟，
-        // 之前只留 0.01 秒，离线自动模式开头会把提示音识别成 [BEEP]/[发出哔声]
-        cueEnd = cueStart + max(0, seconds) + 0.15
+        cueEnd = cueStart + max(0, seconds) + max(0, extraTail)
     }
 
     private func refreshDenoiserLocked() {

@@ -164,7 +164,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.beginCapture()
             if self.state == .listening {
                 if Settings.shared.model.offlineMode {
-                    Capture.shared.gateCue(seconds: SoundBoard.shared.duration(of: .startMe))
+                    Capture.shared.gateCue(seconds: SoundBoard.shared.duration(of: .startMe), extraTail: 0.15)
                 }
                 SoundBoard.shared.play(.startMe)
             }
@@ -294,7 +294,7 @@ final class AutoEngine: NSObject, AVAudioPlayerDelegate {
             self.resumeCapture()
             if self.state == .listening {
                 if Settings.shared.model.offlineMode {
-                    Capture.shared.gateCue(seconds: SoundBoard.shared.duration(of: .startMe))
+                    Capture.shared.gateCue(seconds: SoundBoard.shared.duration(of: .startMe), extraTail: 0.15)
                 }
                 SoundBoard.shared.play(.startMe)
             }
